@@ -2642,3 +2642,5 @@ T25 补充：在隔离会话完成真人盲评后，按 61 镜头复核表核对
 | `test_main_passes_the_battery_into_the_report` | B | **接线测试**：生产调用点确实把电池传给报告（TSB-253 同类缺陷） |
 | `test_redacted_console_does_not_echo_the_endpoint` | B | `--redact` 时控制台也不得回显端点与实例 ID |
 | `test_compare_flags_a_model_swap_as_an_unfair_comparison` | B | 换模型/换协议的前后对照标记为不可比 |
+| `test_compare_marks_a_different_model_as_not_comparable` | B | **CI 教训**：前后对照测试不得写死本地 model_id；本机有 `.env`、CI 无 `.env` 会让可判定性翻转。该用例锁定"真换模型仍判不可比" |
+| `test_expected_attempts_counts_the_battery_that_will_actually_run` | B | 账本按真实调用形状计数（3 轮 + 2 对照 = 5），不再虚报 |

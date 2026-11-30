@@ -12,7 +12,7 @@
 | [`f6548f2`](https://github.com/sssssssssh/Travel_Storyboard/commit/f6548f28ec52099655293cf25fc0702a2bb757a5) | GATE-02-B：四态探测工具与四处缺陷修复 |
 | [`9f82e15`](https://github.com/sssssssssh/Travel_Storyboard/commit/9f82e1585360d4a7be248c1b852176d5e471a55e) | 阶段验收记录与回归清单 |
 
-**CI**：[run 46384724844](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/46384724844)（HEAD `9f82e15`）
+**CI**：HEAD `975d0f2` → [run 46396385691](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/46396385691)，**7/7 全部通过**（首个 run 46384724844 有失败，原因与修复见 §7）
 
 ---
 
@@ -25,7 +25,7 @@
 | `BLIND_REVIEW_TOOL_PASS` | ⏸ 未开始 | GATE-02-C，本轮不做 |
 | `THREE_WAY_FRAMEWORK_PASS` | ⏸ 未开始 | GATE-02-D，本轮不做 |
 | `SCORING_FRAMEWORK_PASS` | ⏸ 未开始 | GATE-02-E，本轮不做 |
-| `CI_PASS` | ⏳ **PENDING** | 需推送后由 GitHub Actions 产生，见 §7 |
+| `CI_PASS` | ✅ **PASS** | [run 46396385691](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/46396385691) 7/7 通过 |
 | `PAI_EAS_NATIVE_VIDEO_PASS` | 🚫 **BLOCKED** | 等服务端 `--limit-mm-per-prompt video=1` 授权与执行 |
 | `HUMAN_BLIND_REVIEW_PASS` | 🚫 **BLOCKED** | 需真人评分，不得由模型代替 |
 | `THREE_WAY_REAL_MEDIA_PASS` | 🚫 **BLOCKED** | C 路依赖原生视频，A/B 可先行但未授权真实素材 |
@@ -188,7 +188,15 @@ assert False is True
 | Frontend 2 个 warning | 既有（`FootageRating.tsx`、`DirectorPlans.tsx`） |
 | Node.js 20 弃用提示 | GitHub 平台提示，非本项目问题 |
 
-修复后重新推送，最终 CI 运行见本节顶部的运行链接。
+修复后重新推送（`975d0f2`），最终 CI：[run 46396385691](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/46396385691) — **7/7 全部通过**。
+
+| 作业 | 结果 |
+| --- | --- |
+| Backend (Python 3.11) × 2 OS | ✅ success |
+| Backend (Python 3.13) × 2 OS | ✅ success |
+| Required FFmpeg (ubuntu-latest) | ✅ success |
+| Required FFmpeg (windows-latest) | ✅ success |
+| Frontend | ✅ success |
 
 ---
 
