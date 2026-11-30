@@ -4,6 +4,16 @@
 **本轮范围**：仅 GATE-02-A（部署诊断）与 GATE-02-B（多轮探测工具）。C/D/E 按任务书
 "每个子任务完成后暂停等待独立审阅"，未开始。
 
+## 提交
+
+| 提交 | 内容 |
+| --- | --- |
+| [`82a17fd`](https://github.com/sssssssssh/Travel_Storyboard/commit/82a17fd82306daae496439683986eb6da27167b1) | GATE-02-A：只读部署诊断 |
+| [`f6548f2`](https://github.com/sssssssssh/Travel_Storyboard/commit/f6548f28ec52099655293cf25fc0702a2bb757a5) | GATE-02-B：四态探测工具与四处缺陷修复 |
+| [`9f82e15`](https://github.com/sssssssssh/Travel_Storyboard/commit/9f82e1585360d4a7be248c1b852176d5e471a55e) | 阶段验收记录与回归清单 |
+
+**CI**：[run 46384724844](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/46384724844)（HEAD `9f82e15`）
+
 ---
 
 ## 1. 状态汇总（按任务书 §8 的口径）
@@ -139,11 +149,46 @@ ValueError: invalid literal for int() with base 10: ''
 
 ## 7. GitHub Actions
 
-推送后由 GitHub 触发。本机**无 `gh` CLI**，无法直接读取作业状态；需从运行页或
-授权安装 `gh` 后核对。CI 的 7 项为：Backend（2 OS × 2 Python）+ Required FFmpeg（2 OS）+ Frontend。
+首轮 CI：**4 个 Backend 作业全部失败**（Frontend 与 2 个 Required FFmpeg 通过）。
 
-> CI 只跑 pytest / typecheck / lint / build，**不跑 Ruff**。因此 Ruff 结果属本机证据，
-> 不作为 CI 通过项。
+### 7.1 失败根因（我引入的缺陷）
+
+```
+tests.test_tsb372_gate02_b_probe_states::test_compare_writes_the_diff_into_the_report
+assert False is True
+```
+
+四个 Backend 矩阵全挂在这**一条**用例上。
+
+**原因**：该测试把 `before` 报告的 `model_id` 写死成 `GLM-5.3-Flash`。本机
+`backend/.env` 提供了 `TRAVELSB_MODEL_NAME`，所以本地两边一致、测试通过；CI
+**没有 `.env`**，本次运行的 model id 是 `(unconfigured)`，于是前后对照正确地判定
+"模型变了 → 不可比较"，断言 `comparable is True` 失败。
+
+**这是测试的环境依赖缺陷，不是产品缺陷**——`compare_reports` 的判定是对的，
+是测试写错了前提。
+
+### 7.2 修复
+- `before` 报告的 model/protocol 改为**在测试运行时读取当前 settings**，不再写死；
+- 新增反向用例 `test_compare_marks_a_different_model_as_not_comparable`，
+  确保"真的换了模型"仍会被判为不可比，修复没有削弱判定。
+
+### 7.3 验证
+本地分别在**有 `.env`** 与**临时移走 `.env`（模拟 CI）** 两种条件下运行，均通过。
+
+> **教训**：涉及"可比性"的测试不能依赖操作者本地配置。已记入回归清单。
+
+### 7.4 CI 注解中的其它条目（非本轮引入）
+
+| 注解 | 判定 |
+| --- | --- |
+| `test_analysis_cancel_commit.py#L126` `SOURCE_CHANGED` | 既有。该文件自 2026-10-14 未改；**基线 CI #163（7/7 通过）也含同类注解** |
+| `test_terminal_races.py#L34` `real media failure` | 既有。同上 |
+| `checkpoints.py#L195` 源文件已变化 | 既有。作业本身 success，属断言注入产生的噪声 |
+| Frontend 2 个 warning | 既有（`FootageRating.tsx`、`DirectorPlans.tsx`） |
+| Node.js 20 弃用提示 | GitHub 平台提示，非本项目问题 |
+
+修复后重新推送，最终 CI 运行见本节顶部的运行链接。
 
 ---
 

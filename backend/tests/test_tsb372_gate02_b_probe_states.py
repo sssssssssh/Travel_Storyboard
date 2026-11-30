@@ -339,11 +339,25 @@ def test_markdown_report_is_written_and_states_the_four_state_status(tmp_path):
 
 
 def test_compare_writes_the_diff_into_the_report(tmp_path):
+    """``--compare-json`` must reach the written report.
+
+    The ``before`` report is built from the **same** model/protocol this run will
+    see, read from settings at test time. Hard-coding a model id here made the
+    test pass on a developer machine (``backend/.env`` supplies
+    ``TRAVELSB_MODEL_NAME``) and fail in CI, where that file does not exist: the
+    run then reports ``(unconfigured)``, the comparison correctly flags a model
+    swap as incomparable, and the assertion below failed for a good reason.
+    A comparison test must not depend on the operator's local configuration.
+    """
+    settings = P.get_settings()
     before = tmp_path / "before.json"
     before.write_text(json.dumps({
         "probe_status": P.UNVERIFIED,
         "capabilities": {"state": vc.UNSUPPORTED},
-        "plan": {"protocol": "video_url_data_uri", "model_id": "GLM-5.3-Flash"},
+        "plan": {
+            "protocol": "video_url_data_uri",
+            "model_id": settings.model_name or "(unconfigured)",
+        },
         "observation": {"http_status": 400, "control_http_status": 200},
     }), encoding="utf-8")
 
@@ -354,8 +368,28 @@ def test_compare_writes_the_diff_into_the_report(tmp_path):
     report = json.loads(out.read_text(encoding="utf-8"))
     comp = report["comparison"]
     assert comp["before_state"] == vc.UNSUPPORTED
-    assert comp["comparable"] is True
+    # Same model and protocol on both sides, so the two runs answer the same
+    # question and the diff is meaningful.
+    assert comp["comparable"] is True, comp["warnings"]
     assert "部署前后对照" in (tmp_path / "after.md").read_text(encoding="utf-8")
+
+
+def test_compare_marks_a_different_model_as_not_comparable(tmp_path):
+    """The counterpart: a genuine model swap must NOT be reported as comparable."""
+    before = tmp_path / "before.json"
+    before.write_text(json.dumps({
+        "probe_status": P.UNVERIFIED,
+        "capabilities": {"state": vc.UNSUPPORTED},
+        "plan": {"protocol": "video_url_data_uri", "model_id": "some-other-model"},
+        "observation": {"http_status": 400, "control_http_status": 200},
+    }), encoding="utf-8")
+
+    out = tmp_path / "after.json"
+    rc = P.main(["--json", str(out), "--compare-json", str(before), "--redact"])
+    assert rc == 0
+    comp = json.loads(out.read_text(encoding="utf-8"))["comparison"]
+    assert comp["comparable"] is False
+    assert any("model" in w.lower() for w in comp["warnings"])
 
 
 def test_compare_with_a_missing_file_warns_instead_of_crashing(tmp_path):
