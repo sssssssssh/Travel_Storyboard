@@ -2612,3 +2612,33 @@ T25 补充：在隔离会话完成真人盲评后，按 61 镜头复核表核对
 | `test_tsb372r2_fix01_generic_request_errors_are_unverified`、`test_tsb372r2_fix01_unhealthy_control_blocks_a_video_rejection` | P0 | 模糊的错误、无健康对照的拒绝保持未验证 |
 | `test_a_zero_video_limit_names_the_serving_flag`、`test_tsb372r2_fix01_multi_round_cli_preserves_failed_video_diagnosis` | P0 | 保留明确的部署阻塞、原始状态和超时错误码 |
 | `test_tsb372r2_fix01_static_prompt_keeps_only_eligible_facts`、`test_tsb372r2_fix01_static_prompt_honors_real_review_filter` | P1 | 精简与详细投影都阻挡不确定的事实，候选与人工纠错保留 |
+
+### TSB-372-R2-GATE-02-A 部署诊断
+
+| 用例 | 任务 | 行为 |
+| --- | --- | --- |
+| `test_r2_field_record_identifies_the_serving_video_limit` | A | 现场 400 + 文字对照 200 定位到服务端 video 限额，而非模型能力 |
+| `test_video_limit_zero_is_not_reported_as_unsupported_model` | A | `--limit-mm-per-prompt video=0` 归为服务端配置，模型不支持被 RULED_OUT |
+| `test_unhealthy_endpoint_is_not_a_capability_verdict` | A | 端点故障（双 503）判为 INCONCLUSIVE，不得当成"无视频" |
+| `test_diagnosis_never_claims_video_capability` | A | 诊断永远不授予视频能力，`capability_state` 保持 unverified |
+| `test_unmeasured_causes_stay_unverified` | A | 未测量的成因保持 UNVERIFIED，不填充默认值 |
+| `test_no_endpoint_or_credential_reaches_the_report`、`test_redaction_is_applied_when_the_cli_writes` | A | 端点、实例 ID、密钥不得进入提交报告 |
+| `test_remediation_plan_is_ordered_and_has_a_rollback` | A | 整改步骤带负责人与前检，回滚可验证 |
+| `test_cli_marks_a_wrongly_shaped_observation_as_an_error` | A | 形状错误的观测必须可见失败（C6），不得 traceback |
+
+### TSB-372-R2-GATE-02-B 原生视频多轮验证
+
+| 用例 | 任务 | 行为 |
+| --- | --- | --- |
+| `test_full_battery_with_clean_controls_verifies_temporal_understanding` | B | 3 轮全过 + 两类对照未过，才判 TEMPORAL_UNDERSTANDING_VERIFIED |
+| `test_one_correct_round_is_never_verification` | B | 一次正确回答不构成时序理解 |
+| `test_http_200_without_temporal_content_is_accepted_not_verified` | B | HTTP 200 只到 REQUEST_ACCEPTED |
+| `test_a_limit_zero_rejection_is_not_video_unsupported` | B | 限额 0 不等于 VIDEO_UNSUPPORTED |
+| `test_an_outage_is_unverified_not_unsupported` | B | 端点故障保持 UNVERIFIED |
+| `test_prompt_only_control_success_blocks_verification`、`test_still_frame_control_success_blocks_verification` | B | 提示词或单帧就能答对时，不得归因于视频 |
+| `test_repeated_identical_permutations_do_not_count_as_rounds` | B | 相同排列的重复轮次不算独立证据 |
+| `test_public_evidence_never_leaks_the_hidden_orders` | B | 提交证据不含隐藏答案，本地记录保留以供审计 |
+| `test_expected_attempts_counts_the_battery_that_will_actually_run` | B | 账本按真实调用形状计数（3 轮 + 2 对照 = 5） |
+| `test_main_passes_the_battery_into_the_report` | B | **接线测试**：生产调用点确实把电池传给报告（TSB-253 同类缺陷） |
+| `test_redacted_console_does_not_echo_the_endpoint` | B | `--redact` 时控制台也不得回显端点与实例 ID |
+| `test_compare_flags_a_model_swap_as_an_unfair_comparison` | B | 换模型/换协议的前后对照标记为不可比 |
