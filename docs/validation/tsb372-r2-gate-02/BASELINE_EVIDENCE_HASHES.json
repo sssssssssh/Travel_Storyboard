@@ -1,0 +1,58 @@
+﻿[
+    {
+        "path":  "docs/validation/tsb372/README.md",
+        "sha256":  "3adff72684cad56ab9334b485e55526036e32252199d3b00cdc99686e6eeda4d"
+    },
+    {
+        "path":  "docs/validation/tsb372/REAL_PLAN_EVIDENCE.json",
+        "sha256":  "d47159785be11076176f05a992675224108927bb3a8be61943a2f8a15f2559ba"
+    },
+    {
+        "path":  "docs/validation/tsb372-r1/README.md",
+        "sha256":  "83bb694523e8f2e8f550ebe6e0c3f49774f69be9d35629867005038794e217be"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2/FINAL_VERIFICATION.md",
+        "sha256":  "bfe9f1e7067b174cec4c33b8babfcb8a468517e31870f53edb8aea6591fcb436"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2/HUMAN_REVIEW.md",
+        "sha256":  "507311b03cd314982b9cb7c957da022caae70f918c6d9f0e095721cdaec6c622"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2/NATIVE_VIDEO_PROBE.json",
+        "sha256":  "e8ca2cd790fc047a67386cd57e5e0bd3f7bd358278687723d7f43253f0449f64"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2/PLAN_COMPARISON.md",
+        "sha256":  "de8abe2814a0a6fdd74144c9dceaedf733334897244ef01a2ad62d480e78e87b"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2/README.md",
+        "sha256":  "cd3d06e15d6fc2e4ef9aac0ded8e13c6a6f01dc02a0669ecf8262c6e274759aa"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2/REAL_TEXT_PLAN_EVIDENCE.json",
+        "sha256":  "5fee462d26c89f23de5c4b2fb596c4d5d734d2ffd77a9f6862aa0ef6a483ad22"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2/VIDEO_COMPARISON.json",
+        "sha256":  "52cfe22d0e07947a769e3efa63c6065ede984365a7fdde3e93a5ae7f53e71505"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2-fix-01/CLASSIFICATION_TESTS.md",
+        "sha256":  "5639dcb7d9920b3c1969a034bf09656c024ce63db6583f633220cef9556aa2a3"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2-fix-01/EVIDENCE_PROJECTION_TESTS.md",
+        "sha256":  "db74aff3010c0cc20165b80124dc679e52089f28b6fa07aaa4a082a8fe191ca7"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2-fix-01/FINAL_VERIFICATION.md",
+        "sha256":  "bc76dc3ca5411e6df31c74473147fa13237c28553adeff57801cf1c369d7c2be"
+    },
+    {
+        "path":  "docs/validation/tsb372-r2-fix-01/README.md",
+        "sha256":  "9aabc54b5165b86bb5236e824f6dec503993212adb8d32dcaa7026dde418e2bc"
+    }
+]
