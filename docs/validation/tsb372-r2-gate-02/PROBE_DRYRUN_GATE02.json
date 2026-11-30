@@ -1,0 +1,78 @@
+{
+  "task": "TSB-325",
+  "probe_status": "UNVERIFIED",
+  "probe_statuses_legend": {
+    "REQUEST_ACCEPTED": "端点接受了请求，但未证明理解时间结构",
+    "TEMPORAL_UNDERSTANDING_VERIFIED": "多轮随机顺序全部通过，且纯文字/静帧对照未通过",
+    "VIDEO_UNSUPPORTED": "在文字对照健康的前提下，端点明确拒收视频（非仅限额）",
+    "UNVERIFIED": "其余情况：未执行、部分通过、端点故障或限额为 0"
+  },
+  "executed": false,
+  "mode": "dry_run",
+  "plan": {
+    "protocol": "video_url_data_uri",
+    "transport": "<redacted>",
+    "mime": "video/mp4",
+    "clip_source": "synthetic_testsrc",
+    "clip_bytes": 0,
+    "clip_duration_sec": 3.0,
+    "has_audio": false,
+    "endpoint_scheme": "https",
+    "endpoint_host_redacted": "(redacted for committed evidence)",
+    "model_id": "GLM-5.3-Flash",
+    "model_mode": "on",
+    "risks": [
+      "真实执行会把派生短片发送到远端模型服务；dry-run 不会发送任何字节。",
+      "本工具只做能力探测，不会把结果写成对模型的信任；未通过时 video 通道保持禁用。",
+      "探测结论只覆盖本次所用协议与模型 ID，不推断其他部署。",
+      "TRAVELSB_MODEL_MODE=on：授权边界允许本次外发，请求会真正离开本机。",
+      "默认使用合成的静音测试图样，不含任何用户素材。"
+    ]
+  },
+  "observation": {
+    "attempted": false,
+    "http_status": null,
+    "error_code": "",
+    "temporal_signal": false,
+    "temporal_signal_basis": "",
+    "usage_present": false,
+    "latency_ms": 0,
+    "notes": [],
+    "control_http_status": null,
+    "control_excerpt": "",
+    "response_excerpt": "",
+    "single_round_signal": false
+  },
+  "capabilities": {
+    "state": "unverified",
+    "protocol": "",
+    "max_duration_sec": null,
+    "max_bytes": null,
+    "accepts_audio": null,
+    "temporal_sampling_disclosed": false,
+    "model_id": "GLM-5.3-Flash",
+    "probe_time": "",
+    "verification_scope": "",
+    "detail": {
+      "reason": "dry-run only; no authorised probe performed"
+    },
+    "verified": false,
+    "sendable": false,
+    "unknown_fields": [
+      "accepts_audio",
+      "max_bytes",
+      "max_duration_sec"
+    ]
+  },
+  "not_verified": [
+    "不得由本报告推断其他模型/部署的视频能力",
+    "服务端抽帧 fps/上限未确认时保持 <redacted>false",
+    "未做边界压测，故 max_bytes / max_duration_sec 保持 unknown"
+  ],
+  "authorization": {
+    "upload_acknowledged": false,
+    "model_mode": "on"
+  },
+  "evidence": null,
+  "redaction": "paths, endpoint hosts and credential-shaped strings replaced; see _REDACTION_PATTERNS"
+}

@@ -37,6 +37,31 @@ import uuid
 import pytest
 from sqlalchemy import select
 
+
+def _pid_writer_source(pid_file: str) -> str:
+    """Child-side code that publishes its own pid **atomically**.
+
+    TSB-372-R2-GATE-02: the previous form was
+    ``open(pid_file,'w').write(str(os.getpid()))``. ``open(...,'w')`` creates an
+    empty file *before* the write, so a parent watching ``os.path.isfile`` could
+    observe the file, read it immediately, and get ``""`` ->
+    ``ValueError: invalid literal for int()``. That is a genuine race in the
+    test, not in the product: it made this security-matrix case fail roughly one
+    run in five on Windows.
+
+    Writing to a sibling temp file and renaming makes publication atomic, so the
+    pid file never exists in an empty state. The ``finally`` cleanup still removes
+    the temp file if the rename never happens.
+    """
+    return (
+        "import os,time\n"
+        "pid = str(os.getpid())\n"
+        f"tmp = {pid_file!r} + '.tmp'\n"
+        f"open(tmp, 'w').write(pid)\n"
+        f"os.replace(tmp, {pid_file!r})\n"
+        "time.sleep(60)\n"
+    )
+
 from app.database import session_scope
 from app.ffmpeg import (
     ERR_CANCELLED,
@@ -187,11 +212,7 @@ def test_cancelled_run_actually_reaps_the_os_process():
     import tempfile
 
     pid_file = os.path.join(tempfile.gettempdir(), marker)
-    cmd = [
-        sys.executable, "-c",
-        f"import os,time;open(r'{pid_file}','w').write(str(os.getpid()));"
-        f"time.sleep(60)",
-    ]
+    cmd = [sys.executable, "-c", _pid_writer_source(pid_file)]
 
     def _check_seen() -> bool:
         return os.path.isfile(pid_file)
@@ -200,6 +221,7 @@ def test_cancelled_run_actually_reaps_the_os_process():
         with pytest.raises(FFmpegCancelled):
             run(cmd, cancel_check=_check_seen, poll_interval=0.05)
 
+        # Atomic publication guarantees the file is complete when it appears.
         pid = int(open(pid_file).read().strip())
         # Give the OS a moment to reap, then assert it is gone.
         deadline = time.time() + 10
@@ -404,11 +426,7 @@ def test_cancelling_one_run_does_not_kill_a_concurrent_run():
     import tempfile
 
     pid_file = os.path.join(tempfile.gettempdir(), marker)
-    bystander_cmd = [
-        sys.executable, "-c",
-        f"import os,time;open(r'{pid_file}','w').write(str(os.getpid()));"
-        f"time.sleep(60)",
-    ]
+    bystander_cmd = [sys.executable, "-c", _pid_writer_source(pid_file)]
 
     results: dict[str, object] = {}
 

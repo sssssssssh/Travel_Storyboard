@@ -396,8 +396,122 @@ class ProbeEvidence:
         }
 
 
+# ---------------------------------------------------------------------------
+# console output
+# ---------------------------------------------------------------------------
+
+#: The endpoint took the request. Says nothing about understanding.
+REQUEST_ACCEPTED = "REQUEST_ACCEPTED"
+#: The model demonstrably read the clip's time structure, attributable to video.
+TEMPORAL_UNDERSTANDING_VERIFIED = "TEMPORAL_UNDERSTANDING_VERIFIED"
+#: The endpoint stated, surviving the control request, that it cannot take video.
+VIDEO_UNSUPPORTED = "VIDEO_UNSUPPORTED"
+#: Everything else: outages, partial batteries, dry runs, unknown limits.
+UNVERIFIED = "UNVERIFIED"
+
+#: The four GATE-02-B statuses. Deliberately a closed set: a new status must be
+#: added here and given a meaning, rather than invented at a call site.
+PROBE_STATUSES = frozenset(
+    {REQUEST_ACCEPTED, TEMPORAL_UNDERSTANDING_VERIFIED, VIDEO_UNSUPPORTED, UNVERIFIED}
+)
+
+
 #: How many independent rounds must pass. The task book requires >= 3.
 REQUIRED_PROBE_ROUNDS = 3
+
+#: The four GATE-02-B statuses the task book refuses to conflate. A closed set:
+#: a new status must be added here and given a meaning, never invented at a
+#: call site.
+#: ``REQUEST_ACCEPTED`` -- the endpoint took the request; says nothing about
+#: understanding.
+REQUEST_ACCEPTED = "REQUEST_ACCEPTED"
+#: The model demonstrably read the clip's time structure, attributable to video.
+TEMPORAL_UNDERSTANDING_VERIFIED = "TEMPORAL_UNDERSTANDING_VERIFIED"
+#: The endpoint stated, surviving a healthy text control, that it cannot take video.
+VIDEO_UNSUPPORTED = "VIDEO_UNSUPPORTED"
+#: Everything else: outages, partial batteries, dry runs, a zero video allowance.
+UNVERIFIED = "UNVERIFIED"
+
+PROBE_STATUSES = frozenset(
+    {REQUEST_ACCEPTED, TEMPORAL_UNDERSTANDING_VERIFIED, VIDEO_UNSUPPORTED, UNVERIFIED}
+)
+
+
+def expected_attempts(*, rounds: int, include_frame_control: bool = True) -> int:
+    """How many HTTP attempts a battery will really make.
+
+    One per round, plus the prompt-only control, plus the still-frame control.
+    The TSB-372-R2 caller computed ``rounds + 3``, which over-stated the cost by
+    one: the ledger then refused affordable runs and published a
+    ``required_attempts`` the run never needed.
+    """
+    if rounds < 1:
+        raise ValueError("a battery needs at least one round")
+    return rounds + 1 + (1 if include_frame_control else 0)
+
+
+def expected_attempts_for_invocation(*, rounds: int, clip_is_real: bool) -> int:
+    """Attempts for the run this CLI invocation will actually perform.
+
+    Three shapes exist and each costs a different number of calls:
+
+    * ``rounds > 1`` with a synthetic clip -- the full battery;
+    * ``rounds > 1`` with an operator clip -- one real video plus one text
+      control (no randomised battery: the operator's clip carries no hidden
+      order, so repeating it proves nothing);
+    * otherwise -- one video plus the text control.
+    """
+    if clip_is_real:
+        return 2
+    if rounds <= 1:
+        return 2
+    return expected_attempts(rounds=rounds, include_frame_control=True)
+
+
+def classify_battery(
+    evidence: ProbeEvidence | None,
+    *,
+    outcome: ProbeOutcome | None = None,
+) -> str:
+    """Map a battery (or a single observation) onto one of the four statuses.
+
+    Precedence, highest first:
+
+    1. ``TEMPORAL_UNDERSTANDING_VERIFIED`` -- the whole battery passed and both
+       negative controls behaved, via :func:`evidence_supports_verification`;
+    2. ``VIDEO_UNSUPPORTED`` -- a rejection that survives a *healthy* text
+       control, and that is not merely the per-prompt video allowance;
+    3. ``REQUEST_ACCEPTED`` -- a 2xx whose answer did not demonstrate temporal
+       reading;
+    4. ``UNVERIFIED`` -- everything else, including partial batteries.
+    """
+    if evidence is not None and evidence_supports_verification(evidence):
+        return TEMPORAL_UNDERSTANDING_VERIFIED
+
+    if outcome is not None and outcome.attempted:
+        status = outcome.http_status
+        control_ok = _http_success(outcome.control_http_status)
+
+        # A rejection only becomes "unsupported" if the endpoint was demonstrably
+        # healthy for a text request; otherwise it is an outage in disguise.
+        if status in (400, 415, 422) and control_ok and evidence is None:
+            precise = _classify_video_rejection(outcome.response_excerpt) if status == 400 else ""
+            if status == 415:
+                return VIDEO_UNSUPPORTED
+            if precise and "per-prompt video limit" not in precise:
+                return VIDEO_UNSUPPORTED
+
+    if evidence is not None:
+        # A battery that ran but did not verify is UNVERIFIED -- not
+        # REQUEST_ACCEPTED. Even if some rounds returned 2xx, a battery that
+        # cannot be attributed (wrong orders, a passing control, a missing
+        # control, repeated permutations) proves nothing about acceptance of the
+        # *capability*; reporting it as "accepted" would soften a failed test.
+        return UNVERIFIED
+
+    if outcome is not None and _http_success(outcome.http_status):
+        return REQUEST_ACCEPTED
+    return UNVERIFIED
 
 
 def evidence_supports_verification(evidence: ProbeEvidence) -> bool:
@@ -946,6 +1060,67 @@ def run_multi_round_probe(
 
 
 # ---------------------------------------------------------------------------
+# TSB-372-R2-GATE-02-B: before/after comparison
+# ---------------------------------------------------------------------------
+
+#: Fields compared between two runs. Deliberately limited to what a deployment
+#: change could move; comparing free-form notes would report noise as change.
+_COMPARE_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("probe_status", ("probe_status",)),
+    ("state", ("capabilities", "state")),
+    ("http_status", ("observation", "http_status")),
+    ("control_http_status", ("observation", "control_http_status")),
+    ("protocol", ("plan", "protocol")),
+    ("model_id", ("plan", "model_id")),
+)
+
+
+def _dig(data: dict, path: tuple[str, ...]):
+    node = data
+    for key in path:
+        if not isinstance(node, dict):
+            return None
+        node = node.get(key)
+    return node
+
+
+def compare_reports(before: dict, after: dict) -> dict:
+    """Diff two probe reports so a deployment change is provable.
+
+    GATE-02-B asks for before/after configuration comparison. A diff alone is
+    not enough to be honest about: if the model or protocol changed, the two runs
+    answer different questions, so the result is reported as *not comparable*
+    rather than as an improvement.
+    """
+    before_fields = {name: _dig(before, path) for name, path in _COMPARE_FIELDS}
+    after_fields = {name: _dig(after, path) for name, path in _COMPARE_FIELDS}
+    changed = sorted(n for n in before_fields if before_fields[n] != after_fields[n])
+
+    warnings: list[str] = []
+    if before_fields.get("model_id") != after_fields.get("model_id"):
+        warnings.append("model id changed between runs: the two runs are not comparable")
+    if before_fields.get("protocol") != after_fields.get("protocol"):
+        warnings.append("protocol changed between runs: the two runs are not comparable")
+    if not _http_success(after_fields.get("control_http_status")) and after_fields.get(
+        "control_http_status"
+    ) is not None:
+        warnings.append("the after-run's text control did not succeed; its verdict is inconclusive")
+
+    comparable = not any("not comparable" in w for w in warnings)
+    return {
+        "before_state": before_fields.get("state"),
+        "after_state": after_fields.get("state"),
+        "before_status": before_fields.get("probe_status"),
+        "after_status": after_fields.get("probe_status"),
+        "changed": bool(changed),
+        "changed_fields": changed,
+        "fields": {"before": before_fields, "after": after_fields},
+        "comparable": comparable,
+        "warnings": warnings,
+    }
+
+
+# ---------------------------------------------------------------------------
 # console output
 # ---------------------------------------------------------------------------
 
@@ -1010,9 +1185,17 @@ def build_report(
     plan: ProbePlan,
     outcome: ProbeOutcome,
     executed: bool,
+    evidence: ProbeEvidence | None = None,
 ) -> dict:
-    """Assemble the redacted capability report (task book §6.1)."""
+    """Assemble the redacted capability report (task book §6.1).
+
+    ``evidence`` is the full battery. It is optional so existing callers (and the
+    dry-run path) keep working, but when present it is what decides the
+    four-state status: a capability state derived from one observation alone
+    cannot distinguish "verified" from "accepted".
+    """
     state, scope = classify_probe_outcome(outcome)
+    probe_status = classify_battery(evidence, outcome=outcome) if executed else UNVERIFIED
     caps = (
         vc.record_verification(
             state=state,
@@ -1028,6 +1211,14 @@ def build_report(
     )
     return {
         "task": "TSB-325",
+        # GATE-02-B: the four statuses, kept separate from the capability state.
+        "probe_status": probe_status,
+        "probe_statuses_legend": {
+            REQUEST_ACCEPTED: "端点接受了请求，但未证明理解时间结构",
+            TEMPORAL_UNDERSTANDING_VERIFIED: "多轮随机顺序全部通过，且纯文字/静帧对照未通过",
+            VIDEO_UNSUPPORTED: "在文字对照健康的前提下，端点明确拒收视频（非仅限额）",
+            UNVERIFIED: "其余情况：未执行、部分通过、端点故障或限额为 0",
+        },
         "executed": executed,
         "mode": "real_probe" if executed else "dry_run",
         "plan": plan.to_dict(),
@@ -1124,6 +1315,88 @@ def _redact_report_for_commit(report: dict) -> dict:
     return cleaned
 
 
+def render_markdown(report: dict) -> str:
+    """Human-readable rendering of a probe report (GATE-02-B).
+
+    Renders only what the report already carries: it computes no new verdicts, so
+    the Markdown and the JSON cannot disagree.
+    """
+    status = report.get("probe_status", UNVERIFIED)
+    legend = report.get("probe_statuses_legend", {})
+    lines: list[str] = []
+    lines.append("# 原生视频能力探测报告（GATE-02-B）")
+    lines.append("")
+    lines.append(f"- 四态状态：`{status}`")
+    if status in legend:
+        lines.append(f"- 含义：{legend[status]}")
+    lines.append(f"- capability state：`{report.get('capabilities', {}).get('state', '')}`")
+    lines.append(f"- 模式：`{report.get('mode', '')}`")
+    plan = report.get("plan") or {}
+    lines.append(f"- 模型：`{plan.get('model_id', '(未知)')}`")
+    lines.append(f"- 协议：`{plan.get('protocol', '')}`")
+    lines.append(f"- 输入：{plan.get('clip_source', '')}，{plan.get('clip_bytes', 0)} 字节")
+    lines.append("")
+    obs = report.get("observation") or {}
+    lines.append("## 1. 单次观测")
+    lines.append("")
+    lines.append("| 项 | 值 |")
+    lines.append("| --- | --- |")
+    lines.append(f"| 视频请求状态 | {obs.get('http_status')} |")
+    lines.append(f"| 纯文字对照状态 | {obs.get('control_http_status')} |")
+    lines.append(f"| 时序信号 | {obs.get('temporal_signal')} |")
+    lines.append(f"| 错误码 | `{obs.get('error_code') or '(none)'}` |")
+    lines.append(f"| 延迟(ms) | {obs.get('latency_ms', 0)} |")
+    lines.append("")
+    ev = report.get("evidence")
+    lines.append("## 2. 多轮证据（逐轮保留）")
+    lines.append("")
+    if not ev:
+        lines.append("本次未执行多轮电池（dry-run 或单次探测），故无逐轮证据。")
+        lines.append("")
+    else:
+        lines.append(
+            f"- 轮次：{ev.get('rounds_passed', 0)}/{ev.get('rounds_total', 0)} 通过"
+        )
+        lines.append(f"- 纯文字对照：已执行={ev.get('control_attempted')}，"
+                     f"答对={ev.get('control_answered_correctly')}")
+        lines.append(f"- 静帧对照：已执行={ev.get('frame_control_attempted')}，"
+                     f"答对={ev.get('frame_control_answered_correctly')}")
+        lines.append("")
+        lines.append("| 轮 | 通过 | 依据 | HTTP | 错误码 |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for r in ev.get("rounds", []):
+            basis = str(r.get("basis", "")).replace("|", "\\|")
+            lines.append(
+                f"| {r.get('round')} | {'✅' if r.get('passed') else '❌'} | {basis} | "
+                f"{r.get('http_status')} | `{r.get('error_code') or ''}` |"
+            )
+        lines.append("")
+    if report.get("budget"):
+        b = report["budget"]
+        lines.append("## 3. 预算账本")
+        lines.append("")
+        lines.append(f"- 渠道：`{b.get('channel')}`，本次计划尝试 {b.get('required_attempts')} 次")
+        lines.append(f"- 之前：{b.get('before')}")
+        lines.append(f"- 之后：{b.get('after')}")
+        lines.append("")
+    comp = report.get("comparison")
+    if comp:
+        lines.append("## 4. 部署前后对照")
+        lines.append("")
+        lines.append(f"- 前后可比：{comp.get('comparable')}")
+        lines.append(f"- 变化字段：{', '.join(comp.get('changed_fields') or []) or '(无)'}")
+        for warning in comp.get("warnings", []):
+            lines.append(f"- ⚠️ {warning}")
+        lines.append("")
+    if report.get("not_verified"):
+        lines.append("## 5. 未证明事项")
+        lines.append("")
+        for item in report["not_verified"]:
+            lines.append(f"- {item}")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_console_output()
     parser = argparse.ArgumentParser(description="Probe native-video support (dry-run by default)")
@@ -1137,6 +1410,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--clip", type=Path, default=None, help="use this clip instead of the synthetic one")
     parser.add_argument("--protocol", default="video_url_data_uri")
     parser.add_argument("--json", type=Path, default=None, help="write the report here")
+    parser.add_argument(
+        "--markdown", type=Path, default=None,
+        help="also write a human-readable Markdown summary (GATE-02-B)",
+    )
+    parser.add_argument(
+        "--compare-json", type=Path, default=None, dest="compare_json",
+        help=(
+            "diff this run against an earlier probe report (deployment before/after). "
+            "Read-only: it never sends anything."
+        ),
+    )
     parser.add_argument("--ledger", type=Path, help="charge every outbound request to an existing ledger")
     parser.add_argument("--measure-synthetic", action="store_true",
                         help="generate and measure a synthetic clip even for a dry run")
@@ -1190,7 +1474,12 @@ def main(argv: list[str] | None = None) -> int:
 
     ledger = None
     budget_before = None
-    expected_attempts = args.rounds + 3 if args.rounds > 1 and args.clip is None else 2
+    # GATE-02-B: count the battery that actually runs. The previous expression
+    # (``rounds + 3``) over-stated it by one, so affordable runs were refused and
+    # ``required_attempts`` in the report was a number the run never needed.
+    expected_attempts = expected_attempts_for_invocation(
+        rounds=args.rounds, clip_is_real=bool(args.clip is not None)
+    ) if executed else 0
     if args.ledger:
         if not args.ledger.is_file():
             parser.error("existing attempt ledger required")
@@ -1221,6 +1510,7 @@ def main(argv: list[str] | None = None) -> int:
 
     outcome = ProbeOutcome()
     single_round_signal = False
+    evidence = ProbeEvidence()
     if executed:
         from app.services.vision.authorization import authorize_upload
 
@@ -1306,7 +1596,14 @@ def main(argv: list[str] | None = None) -> int:
         outcome.control_http_status = control_status
         outcome.control_excerpt = control_excerpt
 
-    report = build_report(plan=plan, outcome=outcome, executed=executed)
+    report = build_report(
+        plan=plan, outcome=outcome, executed=executed,
+        # GATE-02-B wiring: the battery is what distinguishes "verified" from
+        # "accepted". Dropping it here (as the pre-GATE-02-B caller did) makes
+        # the four-state status unreachable in production while the unit tests
+        # for it still pass -- the exact TSB-253 class of defect.
+        evidence=evidence if executed else None,
+    )
     report["observation"]["single_round_signal"] = single_round_signal
     if budget_before is not None:
         report["budget"] = {
@@ -1327,6 +1624,17 @@ def main(argv: list[str] | None = None) -> int:
     report["evidence"] = evidence.public_summary() if executed else None
     if args.redact:
         report = _redact_report_for_commit(report)
+        # GATE-02-B: ``--redact`` is for evidence capture, and the terminal is
+        # evidence too. Scrubbing only the file left the full endpoint (including
+        # the instance id) on stdout for anyone copying a run into a ticket or a
+        # CI log. The console therefore reads the scrubbed plan as well.
+        display_endpoint = report["plan"]["endpoint_host_redacted"]
+        display_risks = [
+            _redact_text_for_commit(r) for r in plan.risks
+        ]
+    else:
+        display_endpoint = plan.endpoint_host_redacted
+        display_risks = list(plan.risks)
 
     state = report["capabilities"]["state"]
     sendable = report["capabilities"]["sendable"]
@@ -1336,15 +1644,18 @@ def main(argv: list[str] | None = None) -> int:
     safe_print(f"  mode            : {report['mode']}")
     safe_print(f"  protocol        : {plan.protocol} ({plan.transport})")
     safe_print(f"  clip            : {plan.clip_source}, {plan.clip_bytes} bytes, has_audio={plan.has_audio}")
-    safe_print(f"  endpoint        : {plan.endpoint_host_redacted} ({plan.endpoint_scheme})")
+    safe_print(f"  endpoint        : {display_endpoint} ({plan.endpoint_scheme})")
     safe_print(f"  model           : {plan.model_id}")
+    # GATE-02-B: the four states are printed separately from the capability state
+    # on purpose. "accepted" and "verified" must never look the same to an operator.
+    safe_print(f"  probe status    : {report['probe_status']}")
     safe_print(f"  state           : {state}")
     safe_print(f"  sendable        : {sendable}")
     if report["capabilities"]["verification_scope"]:
         safe_print(f"  scope           : {report['capabilities']['verification_scope']}")
     safe_print()
     safe_print("  risks:")
-    for risk in plan.risks:
+    for risk in display_risks:
         safe_print(f"    - {_ascii_if_requested(risk, args)}")
 
     if not executed:
@@ -1356,6 +1667,36 @@ def main(argv: list[str] | None = None) -> int:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         safe_print(f"\nreport written: {args.json}")
+
+    # GATE-02-B: human-readable summary alongside the machine-readable JSON.
+    if args.markdown:
+        args.markdown.parent.mkdir(parents=True, exist_ok=True)
+        args.markdown.write_text(render_markdown(report), encoding="utf-8")
+        safe_print(f"markdown written: {args.markdown}")
+
+    # GATE-02-B: before/after deployment comparison. Read-only: it diffs two
+    # already-written reports, so generating it can never send anything.
+    if args.compare_json:
+        try:
+            before = json.loads(Path(args.compare_json).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            safe_print(f"comparison skipped: cannot read {args.compare_json}: {exc}")
+        else:
+            diff = compare_reports(before, report)
+            report["comparison"] = diff
+            safe_print()
+            safe_print("== before/after comparison ==")
+            safe_print(f"  before status   : {diff['before_status'] or '(n/a)'}")
+            safe_print(f"  after  status   : {diff['after_status'] or '(n/a)'}")
+            safe_print(f"  comparable      : {diff['comparable']}")
+            safe_print(f"  changed fields  : {', '.join(diff['changed_fields']) or '(none)'}")
+            for warning in diff["warnings"]:
+                safe_print(f"  ! {warning}")
+            if args.json:
+                args.json.write_text(
+                    json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            if args.markdown:
+                args.markdown.write_text(render_markdown(report), encoding="utf-8")
 
     # TSB-335: close the probe -> load -> use loop. Without this the probe could
     # succeed while the route kept answering 422 forever, because nothing ever
