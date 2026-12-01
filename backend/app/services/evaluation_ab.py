@@ -1,4 +1,4 @@
-"""TSB-371-C — blind A/B between the offline plan and a real model plan.
+﻿"""TSB-371-C — blind A/B between the offline plan and a real model plan.
 
 The blind is the whole point, so the design puts the mapping on the server:
 
@@ -32,8 +32,224 @@ from . import director_plan_validation as plan_validation
 from .director_plan_schema import PlanDraft, PlanningBrief
 
 AB_SCHEMA_VERSION = "1.1"
-DIMENSIONS = ("coherence", "pacing", "reason_credibility", "operability")
+
+# ---------------------------------------------------------------------------
+# TSB-372-R2-GATE-02-C — versioned dimension sets
+# ---------------------------------------------------------------------------
+#
+# GATE-02 asks for nine review dimensions. The product shipped four, and five
+# submitted sessions already hold scores on that four-point scale. Changing the
+# scale in place would silently re-interpret historical numbers, so the sets are
+# **versioned** instead:
+#
+#   * ``1.0`` — the original four dimensions. Frozen: never edited, because rows
+#     already record it and a later reader must be able to trust what it meant.
+#   * ``2.0`` — the GATE-02 nine dimensions, used by every new session.
+#
+# A session stores the set it was created with, so a score's meaning never has
+# to be guessed.
+
+#: The original four. **Frozen** -- five submitted sessions depend on it.
+LEGACY_DIMENSIONS: tuple[str, ...] = (
+    "coherence",
+    "pacing",
+    "reason_credibility",
+    "operability",
+)
+
+#: GATE-02's nine: content, subject, action, time, shot choice, edit rationale,
+#: time placement, continuity, film structure.
+GATE02_DIMENSIONS: tuple[str, ...] = (
+    "content_recognition",
+    "subject_recognition",
+    "action_understanding",
+    "temporal_understanding",
+    "shot_selection",
+    "edit_rationale",
+    "time_placement",
+    "continuity",
+    "film_structure",
+)
+
+#: Version -> dimensions. A closed set: an unknown version is refused rather
+#: than falling back to a default scale.
+DIMENSION_SETS: dict[str, tuple[str, ...]] = {
+    "1.0": LEGACY_DIMENSIONS,
+    "2.0": GATE02_DIMENSIONS,
+}
+
+DIMENSION_LABELS: dict[str, dict[str, str]] = {
+    "1.0": {
+        "coherence": "连贯性",
+        "pacing": "节奏",
+        "reason_credibility": "理由可信度",
+        "operability": "可操作性",
+    },
+    "2.0": {
+        "content_recognition": "内容识别",
+        "subject_recognition": "主体识别",
+        "action_understanding": "动作理解",
+        "temporal_understanding": "时间理解",
+        "shot_selection": "镜头选择",
+        "edit_rationale": "剪辑理由",
+        "time_placement": "时间定位",
+        "continuity": "连贯性",
+        "film_structure": "成片结构",
+    },
+}
+
+#: GATE-02-E weights. Legitimate *because* they are version-scoped: v1 predates
+#: weights, so giving it weights now would rewrite what those scores meant.
+#:
+#: Note the deliberate inconsistency inherited from the task book: GATE-02-C
+#: lists **nine** review dimensions (including 成片结构), while GATE-02-E's
+#: weight table lists **eight** and totals exactly 100%. ``film_structure``
+#: therefore carries weight 0 -- it is still **required to be scored** and is
+#: reported on its own, but it does not contribute to the weighted total. A
+#: 0-weight dimension must never be treated as "may be skipped": dropping it
+#: would silently discard the only record of whole-film structure.
+_GATE02_WEIGHTS: dict[str, float] = {
+    "content_recognition": 0.20,
+    "subject_recognition": 0.10,
+    "action_understanding": 0.15,
+    "temporal_understanding": 0.15,
+    "shot_selection": 0.15,
+    "edit_rationale": 0.10,
+    "time_placement": 0.10,
+    "continuity": 0.05,
+    "film_structure": 0.00,
+}
+
+#: Dimensions that must still be scored even though they carry no weight.
+#: Kept as data so "score it but exclude it from the total" is one rule, not a
+#: convention a future reader has to rediscover.
+REQUIRED_UNWEIGHTED_DIMENSIONS: tuple[str, ...] = ("film_structure",)
+
+#: The version a brand-new session is created with.
+CURRENT_DIMENSION_SET = "2.0"
+
+#: Kept for callers that predate versioning; equals the legacy tuple.
+DIMENSIONS = LEGACY_DIMENSIONS
+
 VALID_PREFERENCE = ("A", "B", "TIE", "UNABLE", "NEITHER")
+
+
+def dimension_weights(set_version: str) -> dict[str, float]:
+    """Weights for a dimension set, or ``{}`` when that set defines none.
+
+    v1 has no weights on purpose: inventing them retroactively would assign a
+    meaning to historical scores that the reviewer never agreed to.
+    """
+    if set_version == "2.0":
+        return dict(_GATE02_WEIGHTS)
+    return {}
+
+
+def weighted_total(scores: dict[str, int], *, set_version: str) -> dict[str, Any]:
+    """Weighted score for one side, **refusing to guess** missing dimensions.
+
+    GATE-02-E asks for a comparable number; the honest way to produce one is to
+    require the dimensions it is made of. Treating a missing 15% dimension as
+    zero would understate the plan, and dropping it and renormalising would
+    overstate it -- both silently change the meaning of the total, so both are
+    refused instead.
+
+    ``film_structure`` is exempt from the *completeness* requirement only in the
+    sense that it does not need a score to produce the weighted number -- but any
+    score it does have is returned separately, never folded into the total.
+    """
+    weights = dimension_weights(set_version)
+    if not weights:
+        raise AbError(
+            "AB_NO_WEIGHTS",
+            f"dimension set {set_version!r} defines no weights; a weighted total "
+            "would be an invented one",
+            422,
+        )
+
+    required = [dim for dim, w in weights.items()
+                if w > 0 and dim not in REQUIRED_UNWEIGHTED_DIMENSIONS]
+    missing = [dim for dim in required if dim not in scores]
+    if missing:
+        raise AbError(
+            "AB_SCORES_INCOMPLETE",
+            f"cannot compute a weighted total: missing {missing}",
+            422,
+        )
+
+    total = 0.0
+    for dim, weight in weights.items():
+        if weight <= 0:
+            continue
+        total += float(scores[dim]) * weight
+
+    # Scores are 0..4; express the total on the same 0..4 scale so it is
+    # directly comparable to an individual dimension score.
+    return {
+        "set_version": set_version,
+        "weighted_score": round(total, 4),
+        "scale": "0..4",
+        "contributing_dimensions": sorted(
+            dim for dim, w in weights.items() if w > 0),
+        "excluded_dimensions": sorted(
+            dim for dim, w in weights.items() if w <= 0),
+        "unweighted_scores": {
+            dim: scores[dim] for dim in REQUIRED_UNWEIGHTED_DIMENSIONS
+            if dim in scores
+        },
+    }
+
+
+def dimensions_for(context: dict) -> tuple[str, ...]:
+    """The dimension set a stored session was scored on.
+
+    Absence means v1: every row written before GATE-02 lacks the field, so a
+    missing version can only mean legacy. An *unrecognised* version, on the
+    other hand, is refused -- scoring against a guessed scale would corrupt the
+    record silently.
+    """
+    version = (context or {}).get("dimension_set")
+    if version is None:
+        return LEGACY_DIMENSIONS
+    try:
+        return DIMENSION_SETS[str(version)]
+    except KeyError:
+        raise AbError(
+            "AB_DIMENSION_SET_UNKNOWN",
+            f"unknown dimension set {version!r}; known: {sorted(DIMENSION_SETS)}",
+            422,
+        ) from None
+
+
+def validate_scores(payload: dict, *, set_version: str, side: str,
+                    data: dict | None = None) -> dict[str, int]:
+    """Validate one side's scores against that session's own dimension set.
+
+    Only the dimensions of the session's set may appear. A v2 session therefore
+    cannot be scored with ``coherence``, and a v1 session cannot be scored with
+    ``content_recognition`` -- mixing scales is the failure this prevents.
+    """
+    raw = payload.get(f"{side.lower()}_scores") or {}
+    if not isinstance(raw, dict):
+        raise AbError("AB_SCORE_INVALID", f"{side} scores must be an object", 422)
+    allowed = DIMENSION_SETS[set_version]
+    block: dict[str, int] = {}
+    for dim, value in raw.items():
+        if dim not in allowed:
+            raise AbError(
+                "AB_SCORE_DIMENSION_UNKNOWN",
+                f"{side}.{dim} is not a dimension of set {set_version}; "
+                f"allowed: {list(allowed)}",
+                422,
+            )
+        if value is None:
+            continue
+        # ``bool`` is a subclass of ``int``: accepting it would record a fake 1.
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
+            raise AbError("AB_SCORE_INVALID", f"{side}.{dim} must be 0..4", 422)
+        block[dim] = value
+    return block
+
 
 
 class AbError(Exception):
@@ -391,6 +607,10 @@ def create_ab_session(
 
     payload = {
         "schema": AB_SCHEMA_VERSION,
+        # TSB-372-R2-GATE-02-C: new sessions are scored on the GATE-02 nine
+        # dimensions. Recording it here means a later reader can tell a v2
+        # record from a legacy v1 one without guessing from the field names.
+        "dimension_set": CURRENT_DIMENSION_SET,
         "mapping": mapping,
         "left": _variant_snapshot(left_variant, side="A"),
         "right": _variant_snapshot(right_variant, side="B"),
@@ -421,6 +641,37 @@ def _uid() -> str:
     return str(uuid.uuid4())
 
 
+def rating_dimensions(pair_row: EvaluationSession) -> dict[str, Any]:
+    """The dimensions this session must be scored on, for the client to render.
+
+    TSB-372-R2-GATE-02-C: the browser used to hard-code the four v1 dimensions,
+    which would make every new (v2) session unsubmittable -- the client would
+    send ``coherence`` and the server would refuse it. The set is therefore served
+    from the same source that validates the submission, so the two cannot drift.
+    """
+    data = pair_row.context_json or {}
+    version = str(data.get("dimension_set") or "1.0")
+    if version not in DIMENSION_SETS:
+        version = "1.0"  # unknown on read: fall back, never invent a scale
+    weights = dimension_weights(version)
+    return {
+        "dimension_set": version,
+        "dimensions": [
+            {
+                "dimension": dim,
+                "label": DIMENSION_LABELS[version][dim],
+                "weight": weights.get(dim),
+                # 0-weight dimensions are still required; say so explicitly so a
+                # client cannot render them as optional.
+                "required": (dim not in weights) or weights.get(dim, 0) > 0
+                or dim in REQUIRED_UNWEIGHTED_DIMENSIONS,
+            }
+            for dim in DIMENSION_SETS[version]
+        ],
+        "scale": "0..4",
+    }
+
+
 def blind_view(pair_row: EvaluationSession) -> dict[str, Any]:
     """What the browser may see *before* submitting: no provenance anywhere."""
     data = pair_row.context_json or {}
@@ -432,6 +683,9 @@ def blind_view(pair_row: EvaluationSession) -> dict[str, Any]:
         "A": _neutral_variant(data.get("left") or {}, side="A"),
         "B": _neutral_variant(data.get("right") or {}, side="B"),
         "target_duration_sec": data.get("target_duration_sec"),
+        # The dimensions to score on -- not the plan provenance, which would
+        # break the blind.
+        "rating": rating_dimensions(pair_row),
         # Deliberately absent: mapping, model_id, planning modes.
         "revealed": False,
     }
@@ -455,38 +709,46 @@ def current_view(pair_row: EvaluationSession, *, wants_reveal: bool = False) -> 
 
 
 def submit_preference(pair_row: EvaluationSession, payload: dict) -> dict[str, Any]:
-    """Record the blind judgement, then reveal the mapping."""
+    """Record the blind judgement, then reveal the mapping.
+
+    TSB-372-R2-GATE-02-C: scores are validated against **this session's**
+    dimension set, and the set is written into the submission so a later reader
+    never has to infer which scale a number came from.
+    """
     preference = payload.get("preference")
     if preference not in VALID_PREFERENCE:
         raise AbError("AB_PREFERENCE_INVALID",
                       f"preference must be one of {VALID_PREFERENCE}", 422)
 
-    scores: dict[str, dict[str, int]] = {}
-    for side in ("A", "B"):
-        raw = payload.get(f"{side.lower()}_scores") or {}
-        block: dict[str, int] = {}
-        for dim in DIMENSIONS:
-            value = raw.get(dim)
-            if value is None:
-                continue
-            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
-                raise AbError("AB_SCORE_INVALID", f"{side}.{dim} must be 0..4", 422)
-            block[dim] = value
-        scores[side] = block
-
     data = dict(pair_row.context_json or {})
+    # Immutability first: a rejected re-submit must not even reach validation,
+    # so no path can half-write over a historical record.
     if data.get("submission"):
         raise AbError("AB_ALREADY_SUBMITTED",
                       "this session was already submitted; blind results are immutable", 409)
 
+    set_version = str(data.get("dimension_set") or "1.0")
+    if set_version not in DIMENSION_SETS:
+        raise AbError("AB_DIMENSION_SET_UNKNOWN",
+                      f"unknown dimension set {set_version!r}", 422)
+
+    scores = {
+        side: validate_scores(payload, set_version=set_version, side=side, data=data)
+        for side in ("A", "B")
+    }
+
     choices = payload.get("dimension_preferences", {})
     if (not isinstance(choices, dict)
-            or any(dim not in DIMENSIONS or choice not in VALID_PREFERENCE
+            or any(dim not in DIMENSION_SETS[set_version]
+                   or choice not in VALID_PREFERENCE
                    for dim, choice in choices.items())):
         raise AbError("AB_PREFERENCE_INVALID", "invalid dimension preference", 422)
     data["submission"] = {
         "preference": preference,
         "scores": scores,
+        # Which scale this record is on. Written at submit time so the answer
+        # survives even if the session's own field were ever lost.
+        "dimension_set": set_version,
         "shot_selection": payload.get("shot_selection"),
         "note": str(payload.get("note") or "")[:500],
         "dimension_preferences": choices,
@@ -519,6 +781,7 @@ def revealed_view(pair_row: EvaluationSession) -> dict[str, Any]:
         "revealed": True,
         "mapping": mapping,
         "submission": submission,
+        "rating": rating_dimensions(pair_row),
         "winner_mode": winner,
         "reviewers": 1,
         "interpretation": (

@@ -339,16 +339,19 @@ def test_submitting_reveals_the_mapping_and_keeps_the_blind_result():
 
     _submit(sid, {
         "preference": "A",
-        "a_scores": {"coherence": 4, "pacing": 3, "reason_credibility": 3,
-                     "operability": 4},
-        "b_scores": {"coherence": 2},
+        # GATE-02-C moved new sessions onto the nine-dimension set; the point of
+        # this test is that scores survive verbatim, not which four names were
+        # used, so it scores against the session's own set.
+        "a_scores": {"content_recognition": 4, "subject_recognition": 3,
+                     "time_placement": 3, "continuity": 4},
+        "b_scores": {"content_recognition": 2},
     })
     view = _reveal(sid)
     assert view["revealed"] is True
     assert view["mapping"]["A"] in ("model", "offline_rules")
     # The blind judgement is preserved verbatim.
     assert view["submission"]["preference"] == "A"
-    assert view["submission"]["scores"]["A"]["coherence"] == 4
+    assert view["submission"]["scores"]["A"]["content_recognition"] == 4
 
 
 def test_one_reviewer_is_reported_as_one_reviewer():
@@ -394,7 +397,7 @@ def test_an_out_of_range_score_is_refused():
             "target_duration_sec": 60.0})]}),
         _with_receipt(_fake_model_plan(pi)), pi)
     with pytest.raises(ab.AbError) as exc:
-        _submit(sid, {"preference": "A", "a_scores": {"coherence": 9}})
+        _submit(sid, {"preference": "A", "a_scores": {"content_recognition": 9}})
     assert exc.value.code == "AB_SCORE_INVALID"
 
 

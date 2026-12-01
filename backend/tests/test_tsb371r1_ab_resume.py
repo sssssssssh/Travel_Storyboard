@@ -1,4 +1,4 @@
-"""TSB-371-R1 P1-05 — a submitted A/B must stay submitted.
+﻿"""TSB-371-R1 P1-05 — a submitted A/B must stay submitted.
 
 TSB-371's ``blind_view`` returned ``revealed: False`` unconditionally, so after
 submitting, a refresh dropped the reviewer back into the blind view and the reveal
@@ -168,14 +168,16 @@ def test_the_blind_judgement_is_preserved_verbatim():
     with session_scope() as s:
         ab.submit_preference(s.get(EvaluationSession, sid), {
             "preference": "A",
-            "a_scores": {"coherence": 4, "pacing": 3},
+            # GATE-02-C: new sessions use the nine-dimension set. This test is
+            # about verbatim preservation, not about which names are used.
+            "a_scores": {"content_recognition": 4, "continuity": 3},
             "note": "A 的节奏更好",
         })
         s.commit()
     with session_scope() as s:
         sub = ab.current_view(s.get(EvaluationSession, sid))["submission"]
     assert sub["preference"] == "A"
-    assert sub["scores"]["A"]["coherence"] == 4
+    assert sub["scores"]["A"]["content_recognition"] == 4
     assert sub["note"] == "A 的节奏更好"
 
 
@@ -339,7 +341,7 @@ def test_the_api_returns_the_revealed_view_after_a_reload(client):
     assert client.get(results_path).json()["round_count"] == 0
 
     sub = client.post(f"{AB_POST.format(p=pid)}/{sid}/submit",
-                      json={"preference": "A", "dimension_preferences": {"pacing": "UNABLE"}})
+                      json={"preference": "A", "dimension_preferences": {"continuity": "UNABLE"}})
     assert sub.status_code == 200, sub.text
 
     # A reload is just another GET.
@@ -350,7 +352,7 @@ def test_the_api_returns_the_revealed_view_after_a_reload(client):
     results = client.get(results_path).json()
     assert results["round_count"] == 1
     assert results["groups"][0]["anonymous_rounds"] == 1
-    assert results["groups"][0]["rounds"][0]["dimension_preferences"] == {"pacing": "UNABLE"}
+    assert results["groups"][0]["rounds"][0]["dimension_preferences"] == {"continuity": "UNABLE"}
 
     # And it stays that way.
     third = client.get(f"{AB_POST.format(p=pid)}/{sid}")
