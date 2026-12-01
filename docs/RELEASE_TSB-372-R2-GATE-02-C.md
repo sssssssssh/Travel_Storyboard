@@ -1,7 +1,17 @@
-# TSB-372-R2-GATE-02-C 阶段验收：真人盲评流程完善
+﻿# TSB-372-R2-GATE-02-C 阶段验收：真人盲评流程完善
 
 **基线**：`main@676811456ccd21a967a30f1cf3a03d13b0b1e17e`
 **范围**：仅 GATE-02-C。A/B 已完成（见 [前一阶段](RELEASE_TSB-372-R2-GATE-02.md)），D/E 未开始。
+
+## 提交
+
+| 提交 | 内容 |
+| --- | --- |
+| [`97be1f6`](https://github.com/sssssssssh/Travel_Storyboard/commit/97be1f6) | 维度版本化、完整性检查、加权评分 |
+| [`2685e04`](https://github.com/sssssssssh/Travel_Storyboard/commit/2685e04) | 前端维度改为服务端下发 |
+| [`935f61f`](https://github.com/sssssssssh/Travel_Storyboard/commit/935f61f) | 验收记录、证据与回归清单 |
+
+**CI**：HEAD `935f61f` → [run 46632416247](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/46632416247)，**7/7 全部通过**。
 
 ---
 
@@ -11,7 +21,7 @@
 | --- | --- |
 | `BLIND_REVIEW_TOOL_PASS` | ✅ **PASS**（工具） |
 | `HUMAN_BLIND_REVIEW_PASS` | 🚫 **BLOCKED** |
-| `CI_PASS` | ⏳ 待推送后核对 |
+| `CI_PASS` | ✅ **PASS**（[run 46632416247](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/46632416247) 7/7） |
 
 **结论措辞（C8）**：盲评工具就绪，**真人盲评未完成**。工具存在不等于评审发生过。
 
