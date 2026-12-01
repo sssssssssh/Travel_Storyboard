@@ -15,7 +15,9 @@ import { useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { api, endpoints, withToken } from '../lib/api'
-import type { AbBlindView, AbRevealedView, AbSide, EvalClipStatus } from '../lib/types'
+import type {
+  AbBlindView, AbRating, AbRatingDimension, AbRevealedView, AbSide, EvalClipStatus,
+} from '../lib/types'
 import { Badge, Button, Card, Spinner, inputClass } from '../components/ui'
 
 const ROLE_LABEL: Record<string, string> = {
@@ -23,12 +25,20 @@ const ROLE_LABEL: Record<string, string> = {
   climax: '高潮', closing: '收束',
 }
 
-const DIMENSIONS = [
-  { key: 'coherence', label: '故事是否连贯' },
-  { key: 'pacing', label: '节奏建议' },
-  { key: 'reason_credibility', label: '推荐理由可信度' },
-  { key: 'operability', label: '剪辑可操作性' },
-] as const
+//: Fallback only. The live scale comes from the server (`view.rating`), so a
+//: new dimension set does not require a frontend release -- and a hard-coded
+//: list can no longer make a new session unsubmittable.
+const LEGACY_DIMENSIONS: AbRatingDimension[] = [
+  { dimension: 'coherence', label: '故事是否连贯', weight: null, required: true },
+  { dimension: 'pacing', label: '节奏建议', weight: null, required: true },
+  { dimension: 'reason_credibility', label: '推荐理由可信度', weight: null, required: true },
+  { dimension: 'operability', label: '剪辑可操作性', weight: null, required: true },
+]
+
+function ratingDimensions(view: { rating?: AbRating } | undefined): AbRatingDimension[] {
+  const served = view?.rating?.dimensions
+  return served && served.length > 0 ? served : LEGACY_DIMENSIONS
+}
 
 const CHOICES = [['A', 'A 更好'], ['B', 'B 更好'], ['TIE', '两者相当'], ['UNABLE', '无法判断']]
 
@@ -92,13 +102,14 @@ function ShotClip({
 }
 
 function SidePanel({
-  side, scores, onScore, disabled, projectId,
+  side, scores, onScore, disabled, projectId, dimensions,
 }: {
   side: AbSide
   scores: Record<string, number>
   onScore: (dim: string, value: number) => void
   disabled: boolean
   projectId: string
+  dimensions: AbRatingDimension[]
 }) {
   const sectionTitles = new Map(side.sections.map((section) => [section.section_id, section.title]))
   return (
@@ -114,14 +125,14 @@ function SidePanel({
       {disabled && side.title && <p className="mb-2 text-sm text-slate-300">{side.title}</p>}
       {disabled && side.logline && <p className="mb-2 text-xs text-slate-400">{side.logline}</p>}
       <div className="mb-2 rounded border border-ink-700 p-2">
-        {DIMENSIONS.map((d) => (
-          <div key={d.key} className="flex items-center gap-1 py-0.5 text-xs">
+        {dimensions.map((d) => (
+          <div key={d.dimension} className="flex items-center gap-1 py-0.5 text-xs">
             <span className="w-28 text-slate-400">{d.label}</span>
             {[0, 1, 2, 3, 4].map((v) => (
-              <Button key={v} variant={scores[d.key] === v ? 'primary' : 'ghost'}
+              <Button key={v} variant={scores[d.dimension] === v ? 'primary' : 'ghost'}
                       disabled={disabled}
-                      data-testid={`score-${side.side}-${d.key}-${v}`}
-                      onClick={() => onScore(d.key, v)}>
+                      data-testid={`score-${side.side}-${d.dimension}-${v}`}
+                      onClick={() => onScore(d.dimension, v)}>
                 {v}
               </Button>
             ))}
@@ -257,6 +268,9 @@ export default function StorylineAB() {
 
   const data = revealed ?? blind.data
   const result = data?.revealed ? data : null
+  // The scale comes from the server; LEGACY_DIMENSIONS is only a pre-load
+  // placeholder so the first paint is not empty.
+  const dimensions = ratingDimensions(data)
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -281,11 +295,11 @@ export default function StorylineAB() {
 
         <div className="grid gap-3 md:grid-cols-2">
           {data && (
-            <SidePanel side={data.A} scores={result?.submission.scores?.A ?? a} disabled={Boolean(result)} projectId={id}
+            <SidePanel side={data.A} scores={result?.submission.scores?.A ?? a} disabled={Boolean(result)} projectId={id} dimensions={dimensions}
                        onScore={(dim, v) => setA((s) => ({ ...s, [dim]: v }))} />
           )}
           {data && (
-            <SidePanel side={data.B} scores={result?.submission.scores?.B ?? b} disabled={Boolean(result)} projectId={id}
+            <SidePanel side={data.B} scores={result?.submission.scores?.B ?? b} disabled={Boolean(result)} projectId={id} dimensions={dimensions}
                        onScore={(dim, v) => setB((s) => ({ ...s, [dim]: v }))} />
           )}
         </div>
@@ -293,10 +307,10 @@ export default function StorylineAB() {
         {!result && (
           <Card>
             <div className="mb-2 grid gap-2 sm:grid-cols-2">
-              {DIMENSIONS.map(({ key, label }) => (
-                <label key={key} className="text-xs text-slate-400">{label}
-                  <select className={inputClass} value={dimensionPreferences[key] ?? ''}
-                          onChange={(e) => setDimensionPreferences((old) => ({ ...old, [key]: e.target.value }))}>
+              {dimensions.map(({ dimension, label }) => (
+                <label key={dimension} className="text-xs text-slate-400">{label}
+                  <select className={inputClass} value={dimensionPreferences[dimension] ?? ''}
+                          onChange={(e) => setDimensionPreferences((old) => ({ ...old, [dimension]: e.target.value }))}>
                     <option value="">未评价</option>
                     {CHOICES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
                   </select>

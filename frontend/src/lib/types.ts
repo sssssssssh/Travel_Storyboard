@@ -966,6 +966,21 @@ export interface EvalSessionDetail {
   context: Record<string, unknown>
 }
 
+export interface AbRatingDimension {
+  dimension: string
+  label: string
+  // null for legacy v1 sets, which predate the weighting scheme.
+  weight: number | null
+  // 0-weight dimensions (e.g. film_structure) are still required.
+  required: boolean
+}
+
+export interface AbRating {
+  dimension_set: string
+  dimensions: AbRatingDimension[]
+  scale: string
+}
+
 export interface AbBlindView {
   session_id: string
   project_id: string
@@ -974,6 +989,8 @@ export interface AbBlindView {
   A: AbSide
   B: AbSide
   target_duration_sec: number
+  // GATE-02-C: served by the server so the client never hard-codes a scale.
+  rating?: AbRating
   revealed: false
 }
 
@@ -1009,10 +1026,13 @@ export interface AbRevealedView {
   status: string
   revealed: true
   mapping: Record<'A' | 'B', 'model' | 'offline_rules'>
+  // GATE-02-C: which scale the submission was scored on.
+  rating?: AbRating
   submission: {
     preference: string
     scores: Record<string, Record<string, number>>
     note: string
+    dimension_set?: string
   }
   winner_mode: string | null
   reviewers: number

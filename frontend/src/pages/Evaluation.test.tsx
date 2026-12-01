@@ -500,6 +500,66 @@ test('dimension scores are included in the submit payload', async () => {
 })
 
 
+test('the server-served dimension set drives the score buttons', async () => {
+  // GATE-02-C: the component used to hard-code the four v1 dimensions, so a new
+  // nine-dimension session would have been unsubmittable -- the client would
+  // send `coherence` and the server would reject it. This drives the served set.
+  const shot = {
+    order: 1, segment_id: 'seg-a', source_in_sec: 0, source_out_sec: 4,
+    planned_duration_sec: 4, timeline_start_sec: 0, narrative_role: 'development',
+    selection_reason: 'r', claims: [], needs_review: [], transition_hint: '',
+    pacing_hint: '',
+  }
+  const side = {
+    side: 'A' as const, sections: [], shots: [shot], total_duration_sec: 4,
+    target_duration_sec: 4, duration_gap_sec: 0, storyline: {},
+  }
+  const rating = {
+    dimension_set: '2.0',
+    scale: '0..4',
+    dimensions: [
+      { dimension: 'content_recognition', label: '内容识别', weight: 0.2, required: true },
+      { dimension: 'film_structure', label: '成片结构', weight: 0, required: true },
+    ],
+  }
+  let submitBody: Record<string, unknown> | null = null
+  vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && String(path).includes('/submit')) {
+      submitBody = JSON.parse(String(init.body))
+      return {
+        session_id: 'ab1', project_id: 'p1', status: 'SUBMITTED', revealed: true,
+        mapping: { A: 'offline_rules', B: 'model' }, rating,
+        submission: submitBody, winner_mode: 'model', reviewers: 1,
+        interpretation: '仅有 1 位评价者。', A: side, B: { ...side, side: 'B' as const },
+      }
+    }
+    return {
+      session_id: 'ab1', project_id: 'p1', status: 'IN_PROGRESS', schema: '1.1',
+      A: side, B: { ...side, side: 'B' as const }, target_duration_sec: 4,
+      rating, revealed: false,
+    }
+  })
+  wrap('/project/p1/evaluation/ab?session=ab1', <StorylineAB />)
+  await screen.findByTestId('side-A')
+
+  // The served dimensions are rendered...
+  expect(screen.getByTestId('score-A-content_recognition-4')).toBeTruthy()
+  // ...and the zero-weight one is still offered, not hidden.
+  expect(screen.getByTestId('score-A-film_structure-3')).toBeTruthy()
+  // The old hard-coded dimension is gone.
+  expect(screen.queryByTestId('score-A-coherence-4')).toBeNull()
+
+  fireEvent.click(screen.getByTestId('score-A-content_recognition-4'))
+  fireEvent.click(screen.getByTestId('score-B-film_structure-2'))
+  fireEvent.click(screen.getByTestId('pref-A'))
+  fireEvent.click(screen.getByTestId('submit-ab'))
+
+  await waitFor(() => expect(submitBody).not.toBeNull())
+  expect(submitBody!.a_scores).toMatchObject({ content_recognition: 4 })
+  expect(submitBody!.b_scores).toMatchObject({ film_structure: 2 })
+})
+
+
 test('a second submit explains itself instead of saying "failed"', async () => {
   // The reviewer saw "提交失败：请重试" for something that had already succeeded
   // and can never succeed again. A 409 must read as "already submitted".
