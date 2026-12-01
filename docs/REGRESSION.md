@@ -2644,3 +2644,23 @@ T25 补充：在隔离会话完成真人盲评后，按 61 镜头复核表核对
 | `test_compare_flags_a_model_swap_as_an_unfair_comparison` | B | 换模型/换协议的前后对照标记为不可比 |
 | `test_compare_marks_a_different_model_as_not_comparable` | B | **CI 教训**：前后对照测试不得写死本地 model_id；本机有 `.env`、CI 无 `.env` 会让可判定性翻转。该用例锁定"真换模型仍判不可比" |
 | `test_expected_attempts_counts_the_battery_that_will_actually_run` | B | 账本按真实调用形状计数（3 轮 + 2 对照 = 5），不再虚报 |
+
+### TSB-372-R2-GATE-02-C 盲评维度版本化与完整性
+
+| 用例 | 任务 | 行为 |
+| --- | --- | --- |
+| `test_legacy_dimension_set_is_frozen`、`test_gate02_set_has_the_nine_task_book_dimensions` | C | v1 四维冻结；v2 九维与任务书一致 |
+| `test_a_legacy_session_resolves_to_v1_dimensions`、`test_a_session_without_a_version_defaults_to_legacy` | C | 无版本字段的历史会话必为 v1，不被重新解释为九维 |
+| `test_an_unknown_dimension_version_is_refused_not_guessed` | C | 未知维度集拒绝，不静默回退 |
+| `test_a_v2_session_rejects_a_legacy_dimension_name` | C | 跨维度集评分被拒，防止刻度混用 |
+| `test_submitting_a_v1_session_again_is_refused` | C | 历史评审不可覆盖（v1 同样适用） |
+| `test_legacy_submission_keeps_its_original_four_scores` | C | 历史四项分数原样读回 |
+| `test_the_blind_view_serves_the_dimension_set_to_score_on` | C | 维度集由后端下发，前端不再硬编码 |
+| `test_the_blind_view_still_reveals_no_provenance` | C | 下发刻度不泄露哪边是模型 |
+| `test_the_zero_weight_dimension_is_marked_required` | C | 0 权重的成片结构仍标记为必评 |
+| `test_a_new_submission_records_when_it_happened` | C | 新提交记录带时区的 ISO-8601 时间 |
+| `test_a_clean_history_passes`、`test_an_empty_history_is_reported_as_no_data_not_as_pass` | C | 完整性检查；空历史返回 NO_DATA 而非 PASS |
+| `test_scoring_a_v1_session_with_v2_dimensions_is_a_problem` | C | 历史会话被改成九维会被检出 |
+| `test_a_submitted_session_without_a_mapping_fails` | C | 已提交会话缺失映射会导致无法归因，判失败 |
+| `test_the_report_states_it_cannot_substitute_for_human_review` | C | 完整性检查不得冒充真人评审证据 |
+| `the server-served dimension set drives the score buttons`（前端） | C | 服务端刻度驱动评分按钮；0 权重维度仍渲染 |

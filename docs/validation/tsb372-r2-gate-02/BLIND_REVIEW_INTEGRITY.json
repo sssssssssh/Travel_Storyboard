@@ -1,0 +1,111 @@
+{
+  "task": "TSB-372-R2-GATE-02-C",
+  "verdict": "INTEGRITY_PASS",
+  "sessions_checked": 5,
+  "sessions_submitted": 5,
+  "sessions_by_dimension_set": {
+    "1.0": 5
+  },
+  "problems": [],
+  "warnings": [
+    {
+      "session_id": "a563f92c-13eb-435e-bb14-45bcd031f982",
+      "code": "SUBMISSION_TIMESTAMP_MISSING",
+      "detail": "submission has no timestamp; round ordering is unreliable"
+    },
+    {
+      "session_id": "5d926ad5-a5ef-4e75-bca9-72f6ba3fa55e",
+      "code": "SUBMISSION_TIMESTAMP_MISSING",
+      "detail": "submission has no timestamp; round ordering is unreliable"
+    },
+    {
+      "session_id": "1bbe0c49-e8b1-4dca-a5bf-0eb91071dc33",
+      "code": "SUBMISSION_TIMESTAMP_MISSING",
+      "detail": "submission has no timestamp; round ordering is unreliable"
+    },
+    {
+      "session_id": "9bcbb203-9852-4c91-9018-084c0f391ffc",
+      "code": "SUBMISSION_TIMESTAMP_MISSING",
+      "detail": "submission has no timestamp; round ordering is unreliable"
+    },
+    {
+      "session_id": "bfeeda4b-f9f3-44cd-8fa3-afb1eed1798e",
+      "code": "SUBMISSION_TIMESTAMP_MISSING",
+      "detail": "submission has no timestamp; round ordering is unreliable"
+    }
+  ],
+  "sessions": [
+    {
+      "session_id": "a563f92c-13eb-435e-bb14-45bcd031f982",
+      "project_id": "21fcc0dc-ad36-4b0c-b698-50d669469ff0",
+      "status": "SUBMITTED",
+      "dimension_set": "1.0",
+      "dimensions": [
+        "coherence",
+        "pacing",
+        "reason_credibility",
+        "operability"
+      ],
+      "submitted": true
+    },
+    {
+      "session_id": "5d926ad5-a5ef-4e75-bca9-72f6ba3fa55e",
+      "project_id": "21fcc0dc-ad36-4b0c-b698-50d669469ff0",
+      "status": "SUBMITTED",
+      "dimension_set": "1.0",
+      "dimensions": [
+        "coherence",
+        "pacing",
+        "reason_credibility",
+        "operability"
+      ],
+      "submitted": true
+    },
+    {
+      "session_id": "1bbe0c49-e8b1-4dca-a5bf-0eb91071dc33",
+      "project_id": "21fcc0dc-ad36-4b0c-b698-50d669469ff0",
+      "status": "SUBMITTED",
+      "dimension_set": "1.0",
+      "dimensions": [
+        "coherence",
+        "pacing",
+        "reason_credibility",
+        "operability"
+      ],
+      "submitted": true
+    },
+    {
+      "session_id": "9bcbb203-9852-4c91-9018-084c0f391ffc",
+      "project_id": "21fcc0dc-ad36-4b0c-b698-50d669469ff0",
+      "status": "SUBMITTED",
+      "dimension_set": "1.0",
+      "dimensions": [
+        "coherence",
+        "pacing",
+        "reason_credibility",
+        "operability"
+      ],
+      "submitted": true
+    },
+    {
+      "session_id": "bfeeda4b-f9f3-44cd-8fa3-afb1eed1798e",
+      "project_id": "21fcc0dc-ad36-4b0c-b698-50d669469ff0",
+      "status": "SUBMITTED",
+      "dimension_set": "1.0",
+      "dimensions": [
+        "coherence",
+        "pacing",
+        "reason_credibility",
+        "operability"
+      ],
+      "submitted": true
+    }
+  ],
+  "human_review_evidence": false,
+  "limitations": [
+    "本检查只验证历史数据的结构与时标一致性，不能证明真人已完成盲评",
+    "PASS 表示记录未被改写、含义未被重新解释，不表示评审结论成立",
+    "评审者标识为自报；匿名与重复轮次不可当作独立用户样本",
+    "空历史返回 NO_DATA，而不是 PASS"
+  ]
+}
