@@ -1,7 +1,7 @@
-# TSB-372-R2-REVIEW-02 定向整改交付报告
+﻿# TSB-372-R2-REVIEW-02 定向整改交付报告
 
 **起点基线**：`7467a5ce276739b7ecbf8331672b7d019d22bb6e`（REVIEW-01 最终提交）
-**最终 SHA**：见 §11
+**最终 SHA**：`d13c8efc5a40cf7d2aa2c8a97313f5442f17a01c`
 **触发**：ChatGPT 独立审阅 `7467a5c` 时发现的两个真实缺陷
 
 ---
@@ -10,7 +10,7 @@
 
 | 项目 | 结果 |
 |---|---|
-| 最终 SHA | 见 §11 |
+| 最终 SHA | `d13c8efc5a40cf7d2aa2c8a97313f5442f17a01c` |
 | 九维后端校验 | **PASS** |
 | 加权评分完整性 | **PASS** |
 | JSON 导出 | **PASS** |
@@ -20,7 +20,7 @@
 | 历史数据保护 | **PASS** |
 | 后端测试 | **2551 collected / 2545 passed / 6 skipped / 0 failed** |
 | 前端测试 | **194 passed / 19 files** |
-| CI | 见 §11（同一最终 SHA 7 项） |
+| CI | **7/7 success**（[run 47296656276](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/47296656276)） |
 | Git 工作区 | **CLEAN** |
 | Docker 集成测试 | **NOT_APPLICABLE**（本机无 Docker，未安装，见 §10） |
 
@@ -231,7 +231,22 @@ input_digest / mapping`。既有 JSON 导出测试全部通过。
 
 ## 11. 提交与 CI
 
-见本文件末尾更新记录。
+| 项 | 值 |
+| --- | --- |
+| 起点基线 | `7467a5ce276739b7ecbf8331672b7d019d22bb6e` |
+| 最终 SHA | `d13c8efc5a40cf7d2aa2c8a97313f5442f17a01c` |
+| CI 运行 | [run 47296656276](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/47296656276) |
+| CI 结论 | `success`，7/7 |
+
+| 作业 | 结论 |
+| --- | --- |
+| Backend (Python 3.11) × 2 OS | success |
+| Backend (Python 3.13) × 2 OS | success |
+| Required FFmpeg (ubuntu-latest) | success |
+| Required FFmpeg (windows-latest) | success |
+| Frontend | success |
+
+该 run 的 `head_sha` 经复核与本地 HEAD 一致，未拼接其它 SHA 的结果。
 
 ---
 
