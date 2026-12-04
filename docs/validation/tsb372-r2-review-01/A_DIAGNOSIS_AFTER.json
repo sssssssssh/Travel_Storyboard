@@ -1,0 +1,183 @@
+{
+  "task": "TSB-372-R2-GATE-02-A",
+  "model_id": "GLM-5.3-Flash",
+  "diagnosis_status": "DEPLOYMENT_DIAGNOSIS_CAUSE_IDENTIFIED",
+  "primary_cause": "server_video_quota",
+  "capability_causes": [
+    "server_video_quota"
+  ],
+  "blocking_on_operations": false,
+  "cause_buckets": {
+    "server_video_quota": true,
+    "model_lacks_video": false,
+    "api_protocol": false,
+    "request_format": false,
+    "codec_container": false,
+    "payload_too_large": false,
+    "auth_or_routing": false
+  },
+  "causes": [
+    {
+      "cause": "server_video_quota",
+      "verdict": "CONFIRMED",
+      "evidence": "server body states at most 0 video(s) per prompt (parameter=video, --limit-mm-per-prompt) while the text control succeeded",
+      "remedy_class": "server_side_serving_flag",
+      "next_action": "raise the deployment's per-prompt video limit (--limit-mm-per-prompt video=1), then re-probe"
+    },
+    {
+      "cause": "model_lacks_video",
+      "verdict": "RULED_OUT",
+      "evidence": "the server recognises the video content part and refuses only on a configurable per-prompt count; this is a serving limit, not a model gap",
+      "remedy_class": "none",
+      "next_action": ""
+    },
+    {
+      "cause": "api_protocol",
+      "verdict": "RULED_OUT",
+      "evidence": "the video content part was parsed (acceptance or a limit message about that same part), so the shape is understood",
+      "remedy_class": "none",
+      "next_action": ""
+    },
+    {
+      "cause": "request_format",
+      "verdict": "RULED_OUT",
+      "evidence": "the rejection is already explained by another cause; a field problem would not change the remedy",
+      "remedy_class": "none",
+      "next_action": ""
+    },
+    {
+      "cause": "codec_container",
+      "verdict": "RULED_OUT",
+      "evidence": "no codec complaint was raised for the sent MP4",
+      "remedy_class": "none",
+      "next_action": ""
+    },
+    {
+      "cause": "payload_too_large",
+      "verdict": "RULED_OUT",
+      "evidence": "the server read the body and answered on its content, not its size",
+      "remedy_class": "none",
+      "next_action": ""
+    },
+    {
+      "cause": "frame_sampling",
+      "verdict": "NOT_APPLICABLE",
+      "evidence": "sampling limits can only be observed once a video request succeeds",
+      "remedy_class": "none",
+      "next_action": ""
+    },
+    {
+      "cause": "auth_or_routing",
+      "verdict": "RULED_OUT",
+      "evidence": "the endpoint answered the probe, so auth and routing worked",
+      "remedy_class": "none",
+      "next_action": ""
+    }
+  ],
+  "capability_state": "unverified",
+  "grants_video_capability": false,
+  "observation_ref": {
+    "attempted": true,
+    "http_status": 400,
+    "control_http_status": 200,
+    "error_code": "",
+    "temporal_signal": false
+  },
+  "config_checklist": [
+    {
+      "key": "video_limit_per_prompt",
+      "label": "每 prompt 允许的视频数（--limit-mm-per-prompt video=N）",
+      "observed": 0,
+      "status": "OBSERVED",
+      "source": "server rejection body"
+    },
+    {
+      "key": "video_content_part",
+      "label": "服务栈是否识别 video_url content part",
+      "observed": true,
+      "status": "OBSERVED",
+      "source": "the server answered about the video part rather than the part type"
+    },
+    {
+      "key": "frame_sampling",
+      "label": "服务端抽帧 fps / 帧数上限",
+      "observed": null,
+      "status": "UNKNOWN",
+      "source": "服务器从不披露；不得由成功调用推断"
+    },
+    {
+      "key": "max_bytes",
+      "label": "请求体字节上限",
+      "observed": null,
+      "status": "UNKNOWN",
+      "source": "未做边界压测"
+    },
+    {
+      "key": "max_duration_sec",
+      "label": "视频时长上限",
+      "observed": null,
+      "status": "UNKNOWN",
+      "source": "未做边界压测"
+    },
+    {
+      "key": "codec_container",
+      "label": "接受的容器/编码",
+      "observed": null,
+      "status": "UNKNOWN",
+      "source": "只验证过 MP4/H.264 被读取到，未验证其他编码"
+    }
+  ],
+  "remediation": {
+    "primary_cause": "server_video_quota",
+    "confirmed_causes": [
+      "server_video_quota"
+    ],
+    "steps": [
+      {
+        "id": "S1",
+        "action": "在 EAS 服务配置中添加或修改多模态限额参数 --limit-mm-per-prompt video=1（保留 image 的既有上限）",
+        "owner": "PAI-EAS 管理员",
+        "changes_production_deployment": true,
+        "needs_authorization": true,
+        "pre_check": [
+          "确认模型的 vLLM 版本支持 video content part",
+          "记录当前完整启动参数，作为回滚基线",
+          "确认 image 限额未被覆盖"
+        ]
+      },
+      {
+        "id": "S2",
+        "action": "同一协议、同一模型 ID 复跑合成多轮探测（3 轮随机顺序 + 纯文字/静帧对照）",
+        "owner": "验收机",
+        "changes_production_deployment": false,
+        "needs_authorization": false,
+        "pre_check": [
+          "预算账本剩余额度足够 5 次调用"
+        ]
+      },
+      {
+        "id": "S3",
+        "action": "只有在 S2 得到 verified_native_video 后，才讨论是否进入真实素材对比",
+        "owner": "验收负责人",
+        "changes_production_deployment": false,
+        "needs_authorization": false,
+        "pre_check": [
+          "真人脱敏与逐片授权已就绪"
+        ]
+      }
+    ],
+    "rollback": {
+      "restore_command": "恢复 S1 前的启动参数（video 限额回到原值，通常为 0）",
+      "verification": "回滚后复跑纯文字对照应为 200，视频请求应重新返回同样的限额错误"
+    },
+    "production_change_authorized": false,
+    "authorization_note": "本工具不执行任何部署变更。S1 类步骤必须另行走变更流程并获得明确授权。"
+  },
+  "not_verified": [
+    "本次诊断只判断阻塞原因，不证明视频能被理解；能力状态保持 unverified",
+    "服务端抽帧 fps/帧数上限未披露，保持 unknown",
+    "未做边界压测，max_bytes / max_duration_sec 仍为 unknown",
+    "诊断结论只覆盖该端点该模型该协议，不推断其他部署"
+  ],
+  "redaction": "endpoints, paths and credential-shaped strings replaced before commit"
+}

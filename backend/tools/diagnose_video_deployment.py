@@ -1,4 +1,4 @@
-"""TSB-372-R2-GATE-02-A — PAI-EAS native-video deployment diagnosis.
+﻿"""TSB-372-R2-GATE-02-A — PAI-EAS native-video deployment diagnosis.
 
 The task book asks a narrow question and names eight candidate causes. This
 module answers it **from recorded observations only**: it reads what a probe
@@ -94,7 +94,6 @@ REMEDY_NONE = "none"
 
 CHECK_OBSERVED = "OBSERVED"
 CHECK_UNKNOWN = "UNKNOWN"
-CHECK_NOT_APPLICABLE = "NOT_APPLICABLE"
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +149,57 @@ def _is_video_limit_zero_excerpt(body: str) -> bool:
     )
 
 
+#: Phrases that mean the *model* cannot take video, independent of any quota.
+_MODEL_LACKS_VIDEO_PHRASES: tuple[str, ...] = (
+    "does not support video",
+    "video input is not supported",
+    "video content is not supported",
+    "not supported by this model",
+    "model does not support",
+)
+
+#: Phrases that indicate the endpoint could not decode the clip. Matched as
+#: sentences, not bare words: "internal codec service timeout" is an
+#: infrastructure fault, not a transcoding remedy.
+_CODEC_REJECTION_PHRASES: tuple[str, ...] = (
+    "unsupported codec",
+    "could not decode",
+    "cannot decode",
+    "failed to decode",
+    "unsupported media type",
+    "invalid video format",
+    "invalid codec",
+)
+
+#: Phrases that name a *malformed request field*, as opposed to merely echoing
+#: ``parameter=video`` (which every vLLM 400 carries, including a model-support
+#: rejection).
+_FORMAT_REJECTION_PHRASES: tuple[str, ...] = (
+    "invalid value",
+    "invalid parameter",
+    "value error",
+    "field required",
+    "missing required",
+    "must be a",
+    "expected a",
+)
+
+
+def _names_model_support_rejection(body: str) -> bool:
+    lowered = (body or "").lower()
+    return any(phrase in lowered for phrase in _MODEL_LACKS_VIDEO_PHRASES)
+
+
+def _names_codec_rejection(body: str) -> bool:
+    lowered = (body or "").lower()
+    return any(phrase in lowered for phrase in _CODEC_REJECTION_PHRASES)
+
+
+def _names_format_rejection(body: str) -> bool:
+    lowered = (body or "").lower()
+    return any(phrase in lowered for phrase in _FORMAT_REJECTION_PHRASES)
+
+
 def _http_ok(status: Any) -> bool:
     try:
         return status is not None and 200 <= int(status) < 300
@@ -174,12 +224,22 @@ def _classify(observation: dict) -> _Diagnosis:
             remedy: str = REMEDY_NONE, action: str = "") -> None:
         verdicts[cause] = _CauseVerdict(cause, verdict, evidence, remedy, action)
 
+    # A cause may only be CONFIRMED when the endpoint was demonstrated healthy.
+    # "Control never ran" is not "control passed": without it, a gateway that
+    # answers everything with one cached error would look like a quota verdict.
+    # The two states are handled separately at each confirmation site below
+    # (quota: missing / failed control), so the flag is not stored here.
+
     # -- the eight, in the order an operator should read them ---------------
     # 1. server-side per-prompt video quota
     if not attempted:
         put(CAUSE_SERVER_VIDEO_QUOTA, CAUSE_UNVERIFIED,
             "no video request was attempted; nothing can be concluded")
-    elif control is not None and not control_ok:
+    elif control is None:
+        put(CAUSE_SERVER_VIDEO_QUOTA, CAUSE_UNVERIFIED,
+            "no text-only control was recorded, so endpoint health is unproven; "
+            "a quota verdict cannot be issued without it")
+    elif not control_ok:
         put(CAUSE_SERVER_VIDEO_QUOTA, CAUSE_UNVERIFIED,
             f"text-only control returned HTTP {control}; the endpoint never "
             "evaluated the video, so a quota verdict would be an outage misread")
@@ -203,9 +263,7 @@ def _classify(observation: dict) -> _Diagnosis:
     elif video_ok:
         put(CAUSE_MODEL_LACKS_VIDEO, CAUSE_RULED_OUT,
             "video was accepted by the model")
-    elif ("does not support video" in lowered
-          or "video input is not supported" in lowered
-          or "video content is not supported" in lowered) and control_ok:
+    elif _names_model_support_rejection(body) and control_ok:
         put(CAUSE_MODEL_LACKS_VIDEO, CAUSE_CONFIRMED,
             "server explicitly states the model does not support video input",
             REMEDY_OTHER_MODEL, "evaluate a vision model with video input")
@@ -236,14 +294,29 @@ def _classify(observation: dict) -> _Diagnosis:
             f"HTTP {status} does not name a content-part problem")
 
     # 4. request format (recognised part, bad field)
+    #
+    # REVIEW-01: this used to confirm on any body containing "parameter", which
+    # every vLLM 400 carries -- including a model-support rejection. A cause may
+    # only be confirmed here if no other capability cause already explains the
+    # same body, so one observation cannot yield two contradictory remedies.
+    other_capability_confirmed = any(
+        verdicts[cause].verdict == CAUSE_CONFIRMED
+        for cause in (CAUSE_SERVER_VIDEO_QUOTA, CAUSE_MODEL_LACKS_VIDEO,
+                      CAUSE_API_PROTOCOL, CAUSE_CODEC_CONTAINER)
+        if cause in verdicts
+    )
     if not attempted:
         put(CAUSE_REQUEST_FORMAT, CAUSE_UNVERIFIED, "no attempt")
+    elif other_capability_confirmed:
+        put(CAUSE_REQUEST_FORMAT, CAUSE_RULED_OUT,
+            "the rejection is already explained by another cause; a field "
+            "problem would not change the remedy")
     elif video_ok or _is_video_limit_zero_excerpt(body):
         put(CAUSE_REQUEST_FORMAT, CAUSE_RULED_OUT,
             "the request parsed far enough to be evaluated on a field")
-    elif status in (400, 422) and ("parameter" in lowered or "invalid" in lowered):
+    elif status in (400, 422) and _names_format_rejection(body):
         put(CAUSE_REQUEST_FORMAT, CAUSE_CONFIRMED,
-            "server reports an invalid request field",
+            "server reports a malformed request field",
             REMEDY_CLIENT_PAYLOAD, "align the payload with the server's schema")
     else:
         put(CAUSE_REQUEST_FORMAT, CAUSE_UNVERIFIED,
@@ -252,9 +325,9 @@ def _classify(observation: dict) -> _Diagnosis:
     # 5. codec / container
     if not attempted:
         put(CAUSE_CODEC_CONTAINER, CAUSE_UNVERIFIED, "no attempt")
-    elif status == 415 or "unsupported media type" in lowered or "codec" in lowered:
+    elif status == 415 or _names_codec_rejection(body):
         put(CAUSE_CODEC_CONTAINER, CAUSE_CONFIRMED,
-            "server rejected the media type or codec",
+            "server rejected the media type or could not decode the clip",
             REMEDY_TRANSPILE, "transcode to H.264/AAC in MP4 before sending")
     elif video_ok or _is_video_limit_zero_excerpt(body):
         put(CAUSE_CODEC_CONTAINER, CAUSE_RULED_OUT,
@@ -675,8 +748,14 @@ def redact_report(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_observation(path: Path) -> dict:
-    """Read an observation from a probe report or a bare observation object."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    """Read an observation from a probe report or a bare observation object.
+
+    REVIEW-01: read with ``utf-8-sig`` so a file saved by Windows Notepad --
+    which writes a UTF-8 BOM by default -- is accepted. Plain ``utf-8`` rejects
+    the BOM with "Unexpected UTF-8 BOM", which on this platform is a routine
+    file, not a malformed one. ``utf-8-sig`` is a no-op for files without a BOM.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict):
         # A JSON array or scalar is a *shape* error, not a malformed document:
         # TypeError separates "wrong kind of JSON" from the ValueError the caller
