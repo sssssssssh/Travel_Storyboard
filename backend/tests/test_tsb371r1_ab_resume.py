@@ -1,4 +1,4 @@
-﻿"""TSB-371-R1 P1-05 — a submitted A/B must stay submitted.
+"""TSB-371-R1 P1-05 — a submitted A/B must stay submitted.
 
 TSB-371's ``blind_view`` returned ``revealed: False`` unconditionally, so after
 submitting, a refresh dropped the reviewer back into the blind view and the reveal
@@ -36,6 +36,21 @@ from app.services.director_plan_schema import (
 )
 
 AB_POST = "/api/projects/{p}/evaluation/ab-sessions"
+
+
+def _scores(value: int = 2) -> dict:
+    """A complete v2 score block.
+
+    REVIEW-02 requires every dimension of the session's set server-side. These
+    tests exercise reveal stability and immutability, not scoring, so the helper
+    supplies a valid block wherever only a preference used to be sent.
+    """
+    return {dim: value for dim in ab.GATE02_DIMENSIONS}
+
+
+def _body(preference: str, **extra) -> dict:
+    return {"preference": preference,
+            "a_scores": _scores(), "b_scores": _scores(), **extra}
 
 
 def _uid() -> str:
@@ -141,7 +156,7 @@ def test_a_submitted_session_returns_the_revealed_view():
     sid = _pair()
     with session_scope() as s:
         ab.submit_preference(s.get(EvaluationSession, sid),
-                             {"preference": "A"})
+                             _body("A"))
         s.commit()
 
     with session_scope() as s:
@@ -153,7 +168,7 @@ def test_a_submitted_session_returns_the_revealed_view():
 def test_the_reveal_is_stable_across_many_reads():
     sid = _pair()
     with session_scope() as s:
-        ab.submit_preference(s.get(EvaluationSession, sid), {"preference": "B"})
+        ab.submit_preference(s.get(EvaluationSession, sid), _body("B"))
         s.commit()
 
     seen = []
@@ -166,13 +181,14 @@ def test_the_reveal_is_stable_across_many_reads():
 def test_the_blind_judgement_is_preserved_verbatim():
     sid = _pair()
     with session_scope() as s:
-        ab.submit_preference(s.get(EvaluationSession, sid), {
-            "preference": "A",
-            # GATE-02-C: new sessions use the nine-dimension set. This test is
-            # about verbatim preservation, not about which names are used.
-            "a_scores": {"content_recognition": 4, "continuity": 3},
-            "note": "A 的节奏更好",
-        })
+        ab.submit_preference(s.get(EvaluationSession, sid), _body(
+            "A",
+            # GATE-02-C: new sessions use the nine-dimension set.
+            # REVIEW-02: every one of those dimensions is now required.
+            a_scores={**{d: 1 for d in ab.GATE02_DIMENSIONS},
+                      "content_recognition": 4, "continuity": 3},
+            note="A 的节奏更好",
+        ))
         s.commit()
     with session_scope() as s:
         sub = ab.current_view(s.get(EvaluationSession, sid))["submission"]
@@ -188,25 +204,25 @@ def test_the_blind_judgement_is_preserved_verbatim():
 def test_a_submitted_session_cannot_be_resubmitted():
     sid = _pair()
     with session_scope() as s:
-        ab.submit_preference(s.get(EvaluationSession, sid), {"preference": "A"})
+        ab.submit_preference(s.get(EvaluationSession, sid), _body("A"))
         s.commit()
     with pytest.raises(ab.AbError) as exc:
         with session_scope() as s:
-            ab.submit_preference(s.get(EvaluationSession, sid), {"preference": "B"})
+            ab.submit_preference(s.get(EvaluationSession, sid), _body("B"))
     assert exc.value.code == "AB_ALREADY_SUBMITTED"
 
 
 def test_a_rejected_resubmission_does_not_change_the_result():
     sid = _pair()
     with session_scope() as s:
-        ab.submit_preference(s.get(EvaluationSession, sid), {"preference": "A"})
+        ab.submit_preference(s.get(EvaluationSession, sid), _body("A"))
         s.commit()
     before = None
     with session_scope() as s:
         before = dict(ab.current_view(s.get(EvaluationSession, sid))["submission"])
     try:
         with session_scope() as s:
-            ab.submit_preference(s.get(EvaluationSession, sid), {"preference": "B"})
+            ab.submit_preference(s.get(EvaluationSession, sid), _body("B"))
     except ab.AbError:
         pass
     with session_scope() as s:
@@ -246,7 +262,12 @@ def test_tsb372r1_legacy_blind_read_normalizes_every_explanation():
     assert view["A"]["shots"][0].keys() == view["B"]["shots"][0].keys()
     assert view["A"]["shots"][0]["selection_reason"] == view["B"]["shots"][0]["selection_reason"]
     assert view["A"]["shots"][0]["transition_hint"]
-    ab.submit_preference(row, {"preference": "A"})
+    # This row has no ``dimension_set``, so it is a legacy v1 session and must
+    # be scored on the four v1 dimensions -- the v2 helper would be refused with
+    # AB_SCORE_DIMENSION_UNKNOWN, which is the correct behaviour under test here.
+    legacy_scores = {dim: 2 for dim in ab.LEGACY_DIMENSIONS}
+    ab.submit_preference(row, {"preference": "A",
+                               "a_scores": legacy_scores, "b_scores": legacy_scores})
     revealed = ab.current_view(row)
     assert revealed["mapping"]["A"] == "model"
     assert revealed["A"]["shots"][0]["selection_reason"] == marker
@@ -256,7 +277,7 @@ def test_tsb372r1_legacy_blind_read_normalizes_every_explanation():
 def test_a_submitted_session_always_reveals_even_if_the_client_says_blind():
     sid = _pair()
     with session_scope() as s:
-        ab.submit_preference(s.get(EvaluationSession, sid), {"preference": "A"})
+        ab.submit_preference(s.get(EvaluationSession, sid), _body("A"))
         s.commit()
     with session_scope() as s:
         view = ab.current_view(s.get(EvaluationSession, sid),
@@ -341,7 +362,7 @@ def test_the_api_returns_the_revealed_view_after_a_reload(client):
     assert client.get(results_path).json()["round_count"] == 0
 
     sub = client.post(f"{AB_POST.format(p=pid)}/{sid}/submit",
-                      json={"preference": "A", "dimension_preferences": {"continuity": "UNABLE"}})
+                      json=_body("A", dimension_preferences={"continuity": "UNABLE"}))
     assert sub.status_code == 200, sub.text
 
     # A reload is just another GET.
@@ -371,7 +392,7 @@ def test_the_api_refuses_a_second_submission(client):
         "offline_plan": offline.model_dump(mode="json"),
         "model_plan": model.model_dump(mode="json"),
     }).json()["session_id"]
-    client.post(f"{AB_POST.format(p=pid)}/{sid}/submit", json={"preference": "A"})
+    client.post(f"{AB_POST.format(p=pid)}/{sid}/submit", json=_body("A"))
     second = client.post(f"{AB_POST.format(p=pid)}/{sid}/submit",
-                         json={"preference": "B"})
+                         json=_body("B"))
     assert second.status_code == 409

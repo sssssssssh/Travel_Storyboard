@@ -208,14 +208,34 @@ def _ab_block(session, project_id: str) -> dict[str, Any]:
             # An unrecognised scale must not be guessed at; report it as unknown
             # so the reader knows the record cannot be interpreted.
             dimensions, set_version = [], "unknown"
+
+        round_scores = submission.get("scores") or {}
+        weights = ab.dimension_weights(set_version) if set_version in ab.DIMENSION_SETS else {}
+
+        # REVIEW-02: a weighted score is produced only when the round really
+        # carries every required dimension. Filling a gap with 0 would invent a
+        # number the reviewer never gave, so the field is simply absent.
+        totals: dict[str, dict[str, Any]] = {}
+        for side in ("A", "B"):
+            side_scores = round_scores.get(side) or {}
+            try:
+                totals[side] = ab.weighted_total(side_scores, set_version=set_version)
+            except ab.AbError:
+                totals[side] = None
+
         rounds.append({
             "session_id": row.id,
             "dimension_set": set_version,
             "dimensions": dimensions,
+            "weights": {dim: weights.get(dim) for dim in dimensions},
             "preference": submission.get("preference"),
-            "scores": submission.get("scores") or {},
+            "scores": round_scores,
+            # None when the round cannot produce a valid total (no scores, or an
+            # incomplete legacy record).
+            "weighted": totals,
             "note": submission.get("note", ""),
             "at": submission.get("at"),
+            "reviewer": row.reviewer or "",
             # Provenance: which model, which prompt, which planning input.
             "model_id": data.get("model_id"),
             "prompt_version": data.get("prompt_version"),
@@ -351,13 +371,7 @@ def to_markdown(report: dict[str, Any]) -> str:
             lines.append(f"| {c['channel']} | `{c['claim_key']}` | {text} |")
         lines.append("")
 
-    lines.append("## 故事线 A/B")
-    lines.append("")
-    if report["ab"]:
-        lines.append(f"**{report['ab']['status']}** — {report['ab']['reason']}")
-    else:
-        lines.append("见 A/B 会话。")
-    lines.append("")
+    lines.extend(_ab_markdown(report.get("ab") or {}))
     lines.append("## 未完成门禁")
     lines.append("")
     for gate, info in report["gates"].items():
@@ -373,13 +387,174 @@ def to_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _fmt_weight(weight: Any) -> str:
+    """Render a weight, or ``—`` when the set defines none (legacy v1)."""
+    if weight is None:
+        return "—"
+    return f"{float(weight) * 100:g}%"
+
+
+def _fmt_score(value: Any) -> str:
+    """Render a score; a missing one is ``N/A``, never ``0``."""
+    return "N/A" if value is None else str(value)
+
+
+def _ab_markdown(block: dict[str, Any]) -> list[str]:
+    """The dedicated A/B blind-review section (REVIEW-02, task book 4.2).
+
+    Every number comes from the report's own ``ab`` block, which in turn reads
+    the live dimension set, so this rendering cannot drift from what the server
+    validated. Deliberate choices:
+
+    * a round with no scores is printed with ``N/A`` and a note, never with 0;
+    * each round states its dimension set, so a v1 and a v2 round are visibly
+      different objects rather than two averages of the same thing;
+    * the weighted score appears only when the round produced one.
+    """
+    lines: list[str] = ["## 故事线 A/B 盲评结果", ""]
+    rounds = block.get("rounds") or []
+    if not rounds:
+        reason = block.get("reason") or "尚无已提交的盲评。"
+        lines.append(f"**{block.get('status', 'AB_NO_ROUNDS')}** — {reason}")
+        lines.append("")
+        return lines
+
+    sets = block.get("dimension_sets") or []
+    if len(sets) > 1:
+        lines.append(
+            "> ⚠ 本轮存在多个评分维度集（" + "、".join(sets) + "）："
+            "不同刻度的分数不可直接比较，本报告不合并为一个平均分。"
+        )
+        lines.append("")
+
+    for index, round_ in enumerate(rounds, 1):
+        set_version = round_.get("dimension_set", "unknown")
+        dims = round_.get("dimensions") or []
+        weights = round_.get("weights") or {}
+        scores = round_.get("scores") or {}
+
+        lines.append(f"### 第 {index} 轮评审")
+        lines.append("")
+        lines.append("**评审基本信息**")
+        lines.append("")
+        lines.append("| 项 | 值 |")
+        lines.append("| --- | --- |")
+        lines.append(f"| 评审轮次 | {index} |")
+        lines.append(f"| 会话 | `{str(round_.get('session_id'))[:8]}` |")
+        lines.append(f"| 评分维度版本 | `{set_version}` |")
+        lines.append(f"| 模型版本 | `{round_.get('model_id') or 'N/A'}` |")
+        lines.append(f"| Prompt 版本 | `{round_.get('prompt_version') or 'N/A'}` |")
+        lines.append(f"| 输入指纹 | `{round_.get('input_digest') or 'N/A'}` |")
+        lines.append(f"| 评审时间 | {round_.get('at') or 'N/A'} |")
+        lines.append(f"| 评审者 | {round_.get('reviewer') or '未标识'} |")
+        lines.append("")
+
+        lines.append("**评分详情**")
+        lines.append("")
+        if not dims:
+            lines.append("该记录的评分维度集无法识别，不能解释其分数。")
+            lines.append("")
+        elif not any(scores.get(side) for side in ("A", "B")):
+            lines.append("该轮未记录任何维度评分（N/A），因此不产生综合评分。")
+            lines.append("")
+        else:
+            lines.append("| 评分维度 | A 评分 | B 评分 | 权重 |")
+            lines.append("| --- | ---: | ---: | ---: |")
+            for dim in dims:
+                a = _fmt_score((scores.get("A") or {}).get(dim))
+                b = _fmt_score((scores.get("B") or {}).get(dim))
+                lines.append(f"| `{dim}` | {a} | {b} | {_fmt_weight(weights.get(dim))} |")
+            lines.append("")
+
+        lines.append("**评审结论**")
+        lines.append("")
+        lines.append(f"- 偏好：**{round_.get('preference') or 'N/A'}**")
+        weighted = round_.get("weighted") or {}
+        for side in ("A", "B"):
+            total = weighted.get(side)
+            if total:
+                lines.append(
+                    f"- 综合评分（{side} 侧）：**{total['weighted_score']}** / 4.00"
+                    f"（加权维度 {len(total['contributing_dimensions'])} 项）"
+                )
+            else:
+                lines.append(f"- 综合评分（{side} 侧）：N/A（必评维度不完整）")
+        unweighted = (weighted.get("A") or {}).get("unweighted_scores") or {}
+        if unweighted:
+            detail = "、".join(f"{k}={v}" for k, v in sorted(unweighted.items()))
+            lines.append(f"- 单独报告（0 权重，不计入综合评分）：{detail}")
+        lines.append(f"- 评分维度版本说明：本次按 `{set_version}` 维度集评分"
+                     f"（{len(dims)} 项）")
+        if round_.get("note"):
+            note = str(round_["note"]).replace("\n", " ")
+            lines.append(f"- 评审备注：{note}")
+        lines.append("")
+
+    lines.append(
+        "> 仅有 1 位评价者时，以上只代表该评价者的偏好，不是人群胜率。"
+    )
+    lines.append("")
+    return lines
+
+
+def _ab_csv_rows(block: dict[str, Any]) -> list[list[Any]]:
+    """One full-width row per round per dimension (REVIEW-02, task book 4.3).
+
+    ``record_type`` separates these from the claim rows that share the file, so
+    a machine consumer can filter without parsing the other type. A missing
+    score is written as an empty cell: ``0`` would be a fabricated rating.
+
+    The row is laid out to the header exactly: ``session_id`` in column 1 (shared
+    with claim rows), the claim-only columns blank, then the A/B columns.
+    """
+    rows: list[list[Any]] = []
+    for round_ in block.get("rounds") or []:
+        dims = round_.get("dimensions") or []
+        weights = round_.get("weights") or {}
+        scores = round_.get("scores") or {}
+        for dim in dims:
+            rows.append([
+                # 1: session_id (shared with claim rows)
+                str(round_.get("session_id"))[:8],
+                # 2..9: claim-only columns
+                "", "", "", "", "", "", "", "",
+                # 10..22: A/B columns
+                "ab_score",
+                round_.get("dimension_set"),
+                dim,
+                _num((scores.get("A") or {}).get(dim)),
+                _num((scores.get("B") or {}).get(dim)),
+                _num(weights.get(dim)),
+                round_.get("preference"),
+                round_.get("model_id"),
+                round_.get("prompt_version"),
+                round_.get("input_digest"),
+                round_.get("reviewer"),
+                round_.get("at"),
+                round_.get("note"),
+            ])
+    return rows
+
+
 def to_csv(report: dict[str, Any]) -> str:
-    """One row per claim: the sentence is the unit a reader acts on."""
+    """One row per claim plus one row per A/B dimension.
+
+    The claim columns come first, in their original order, so an existing
+    consumer reading by name is unaffected. A/B rows leave them blank and fill
+    the trailing columns, tagged ``record_type=ab_score``.
+    """
     buffer = io.StringIO()
-    writer = csv.writer(buffer)
+    # Excel needs a newline="" writer and CRLF to render embedded newlines;
+    # csv.writer handles quoting once the dialect is right.
+    writer = csv.writer(buffer, lineterminator="\r\n")
     writer.writerow([
+        # --- original claim columns: order and names unchanged ---
         "session_id", "item_id", "segment_id", "channel", "result_id",
         "claim_key", "text", "verdict", "counted",
+        # --- REVIEW-02 additions ---
+        "record_type", "dimension_set", "dimension", "A_score", "B_score",
+        "weight", "preference", "model_id", "prompt_version", "input_digest",
+        "reviewer", "reviewed_at", "note",
     ])
     for claim in report.get("claims") or []:
         writer.writerow([
@@ -387,7 +562,11 @@ def to_csv(report: dict[str, Any]) -> str:
             claim["channel"], claim["result_id"], claim["claim_key"],
             claim["text"], _num(claim["verdict"]),
             "yes" if claim["counted"] else "no",
+            "claim", "", "", "", "", "", "", "", "", "", "", "", "",
         ])
+    for row in _ab_csv_rows(report.get("ab") or {}):
+        # ``row`` is already laid out to the full header width.
+        writer.writerow(row)
     return buffer.getvalue()
 
 

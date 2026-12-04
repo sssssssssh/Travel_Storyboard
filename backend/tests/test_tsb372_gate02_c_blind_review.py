@@ -161,7 +161,10 @@ def test_a_new_submission_records_when_it_happened():
     New submissions must not repeat that.
     """
     row = _session_row({"schema": "2.0", "dimension_set": "2.0"})
-    data = ab.submit_preference(row, {"preference": "A"})
+    # REVIEW-02 made every required dimension mandatory server-side.
+    scores = {dim: 2 for dim in ab.GATE02_DIMENSIONS}
+    data = ab.submit_preference(row, {"preference": "A",
+                                      "a_scores": scores, "b_scores": scores})
     stamp = data["submission"].get("at")
     assert stamp, "a submission must record when it was made"
     # ISO-8601 with a timezone, so it is comparable across machines.

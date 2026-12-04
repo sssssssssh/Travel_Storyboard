@@ -36,8 +36,29 @@ vi.mock('../lib/api', () => ({
 
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
-function wrap(path: string, el: React.ReactNode) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+//: The four v1 dimensions, matching the fallback the component uses when the
+//: server does not send a ``rating`` block.
+const LEGACY_DIMS = ['coherence', 'pacing', 'reason_credibility', 'operability']
+
+/**
+ * Score every required dimension on both sides.
+ *
+ * REVIEW-02 made all dimensions mandatory server-side (including the zero-weight
+ * one), and the submit button now refuses an incomplete sheet. Tests that are
+ * about reveal/immutability rather than scoring use this so they exercise the
+ * behaviour they name instead of failing on a deliberately incomplete sheet.
+ */
+function scoreAll(dims: readonly string[] = LEGACY_DIMS, value = 2) {
+  for (const dim of dims) {
+    for (const side of ['A', 'B'] as const) {
+      const button = screen.queryByTestId(`score-${side}-${dim}-${value}`)
+      if (button) fireEvent.click(button)
+    }
+  }
+}
+
+
+function wrap(path: string, el: React.ReactNode) {  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[path]}>
@@ -190,11 +211,67 @@ test('submitting reveals the mapping and states it is one reviewer', async () =>
   })
   wrap('/project/p1/evaluation/ab?session=ab1', <StorylineAB />)
   await screen.findByTestId('side-A')
+  scoreAll()
   fireEvent.click(screen.getByTestId('pref-A'))
   fireEvent.click(screen.getByTestId('submit-ab'))
   await waitFor(() => expect(screen.getByTestId('reveal-panel')).toBeTruthy())
   expect(screen.getByTestId('single-reviewer-note').textContent).toContain('不是人群胜率')
 })
+
+test('an incomplete score sheet blocks the submit and names what is missing', async () => {
+  // REVIEW-02: the server rejects an incomplete sheet with 422. The button must
+  // not promise a submission that will be refused, and the reviewer must be told
+  // which dimensions are missing rather than guessing.
+  const shot = {
+    order: 1, segment_id: 'seg-a', source_in_sec: 0, source_out_sec: 4,
+    planned_duration_sec: 4, timeline_start_sec: 0, narrative_role: 'development',
+    selection_reason: 'r', claims: [], needs_review: [], transition_hint: '',
+    pacing_hint: '',
+  }
+  const side = {
+    side: 'A' as const, sections: [], shots: [shot], total_duration_sec: 4,
+    target_duration_sec: 4, duration_gap_sec: 0, storyline: {},
+  }
+  const rating = {
+    dimension_set: '2.0',
+    scale: '0..4',
+    dimensions: [
+      { dimension: 'content_recognition', label: '内容识别', weight: 0.2, required: true },
+      { dimension: 'film_structure', label: '成片结构', weight: 0, required: true },
+    ],
+  }
+  let posted = false
+  vi.mocked(api).mockImplementation(async (_path: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posted = true
+    return {
+      session_id: 'ab1', project_id: 'p1', status: 'IN_PROGRESS', schema: '1.1',
+      A: side, B: { ...side, side: 'B' as const }, target_duration_sec: 4,
+      rating, revealed: false,
+    }
+  })
+  wrap('/project/p1/evaluation/ab?session=ab1', <StorylineAB />)
+  await screen.findByTestId('side-A')
+
+  fireEvent.click(screen.getByTestId('pref-A'))
+
+  // Only one of the two required dimensions is scored on each side.
+  fireEvent.click(screen.getByTestId('score-A-content_recognition-2'))
+  fireEvent.click(screen.getByTestId('score-B-content_recognition-2'))
+
+  const button = screen.getByTestId('submit-ab') as HTMLButtonElement
+  expect(button.disabled).toBe(true)
+  const notice = screen.getByTestId('ab-missing-dims')
+  expect(notice.textContent).toContain('成片结构')
+
+  fireEvent.click(button)
+  expect(posted).toBe(false)
+
+  // Completing both dimensions unblocks it.
+  fireEvent.click(screen.getByTestId('score-A-film_structure-2'))
+  fireEvent.click(screen.getByTestId('score-B-film_structure-2'))
+  expect((screen.getByTestId('submit-ab') as HTMLButtonElement).disabled).toBe(false)
+})
+
 
 // ---------------------------------------------------------------------------
 // Report page
@@ -485,7 +562,9 @@ test('dimension scores are included in the submit payload', async () => {
   wrap('/project/p1/evaluation/ab?session=ab1', <StorylineAB />)
   await screen.findByTestId('side-A')
 
-  // Score both sides on two dimensions each.
+  // REVIEW-02: every dimension must be scored. Fill the defaults first, then
+  // set the specific values this test asserts, so the last click wins.
+  scoreAll()
   fireEvent.click(screen.getByTestId('score-A-coherence-4'))
   fireEvent.click(screen.getByTestId('score-A-pacing-3'))
   fireEvent.click(screen.getByTestId('score-B-coherence-2'))
@@ -551,6 +630,11 @@ test('the server-served dimension set drives the score buttons', async () => {
 
   fireEvent.click(screen.getByTestId('score-A-content_recognition-4'))
   fireEvent.click(screen.getByTestId('score-B-film_structure-2'))
+  // REVIEW-02: every required dimension must be scored before submitting;
+  // the zero-weight one (film_structure) is included.
+  fireEvent.click(screen.getByTestId('score-A-film_structure-2'))
+  fireEvent.click(screen.getByTestId('score-B-content_recognition-2'))
+  scoreAll()
   fireEvent.click(screen.getByTestId('pref-A'))
   fireEvent.click(screen.getByTestId('submit-ab'))
 
@@ -581,6 +665,7 @@ test('a second submit explains itself instead of saying "failed"', async () => {
   })
   wrap('/project/p1/evaluation/ab?session=ab1', <StorylineAB />)
   await screen.findByTestId('side-A')
+  scoreAll()
   fireEvent.click(screen.getByTestId('pref-B'))
   fireEvent.click(screen.getByTestId('submit-ab'))
 

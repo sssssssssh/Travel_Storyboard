@@ -1,4 +1,4 @@
-﻿"""TSB-371-C — blind A/B between the offline plan and a real model plan.
+"""TSB-371-C — blind A/B between the offline plan and a real model plan.
 
 The blind is the whole point, so the design puts the mapping on the server:
 
@@ -221,21 +221,78 @@ def dimensions_for(context: dict) -> tuple[str, ...]:
         ) from None
 
 
+def required_dimensions(set_version: str) -> tuple[str, ...]:
+    """Every dimension a reviewer must score for ``set_version``.
+
+    REVIEW-02: this is the single source of the "what must be present" rule.
+    A dimension is required if it is in the set at all -- **including** the
+    zero-weight ones listed in :data:`REQUIRED_UNWEIGHTED_DIMENSIONS`. Weight
+    decides how a score contributes to the total; it never decides whether the
+    score has to exist.
+
+    ``dimension_weights()`` is consulted so that a set whose weights say nothing
+    about a dimension cannot silently drop it: every member of the set is
+    required, and the weights only annotate how each contributes.
+    """
+    if set_version not in DIMENSION_SETS:
+        raise AbError(
+            "AB_DIMENSION_SET_UNKNOWN",
+            f"unknown dimension set {set_version!r}; known: {sorted(DIMENSION_SETS)}",
+            422,
+        )
+    dimensions = DIMENSION_SETS[set_version]
+    # Every weighted dimension must be present, and so must every unweighted
+    # one that GATE-02 marked required. The union is the whole set by
+    # construction; written explicitly so a future unweighted addition fails
+    # loudly here instead of being silently treated as optional.
+    weighted = dimension_weights(set_version)
+    unaccounted = [d for d in dimensions
+                   if d not in weighted and d not in REQUIRED_UNWEIGHTED_DIMENSIONS]
+    if set_version == "2.0" and unaccounted:
+        raise AbError(
+            "AB_DIMENSION_UNCLASSIFIED",
+            f"dimensions {unaccounted} are neither weighted nor listed as "
+            "required-unweighted; the set and its rules disagree",
+            500,
+        )
+    return tuple(dimensions)
+
+
 def validate_scores(payload: dict, *, set_version: str, side: str,
                     data: dict | None = None) -> dict[str, int]:
     """Validate one side's scores against that session's own dimension set.
 
-    Only the dimensions of the session's set may appear. A v2 session therefore
-    cannot be scored with ``coherence``, and a v1 session cannot be scored with
-    ``content_recognition`` -- mixing scales is the failure this prevents.
+    Three rules, enforced server-side so a client cannot bypass them by
+    dropping its own ``required`` attributes:
+
+    1. **completeness** -- every dimension of the set must be present. A missing
+       dimension is refused, not defaulted to 0 and not silently dropped;
+    2. **no nulls** -- ``None`` used to be skipped, which let a client omit a
+       required dimension by sending it explicitly as ``null``;
+    3. **values** -- each must be an ``int`` in 0..4. ``bool`` is refused even
+       though Python treats it as ``int``, and ``float`` is refused so ``2.0``
+       cannot stand in for ``2``.
+
+    Only dimensions of the session's set may appear: a v2 session cannot be
+    scored with ``coherence``, and a v1 session cannot be scored with
+    ``content_recognition``.
     """
-    raw = payload.get(f"{side.lower()}_scores") or {}
+    raw = payload.get(f"{side.lower()}_scores")
+    if raw is None:
+        raise AbError(
+            "AB_SCORES_INCOMPLETE",
+            f"{side} scores are missing entirely",
+            422,
+        )
     if not isinstance(raw, dict):
         raise AbError("AB_SCORE_INVALID", f"{side} scores must be an object", 422)
-    allowed = DIMENSION_SETS[set_version]
+
+    allowed = required_dimensions(set_version)
+    allowed_set = set(allowed)
+
     block: dict[str, int] = {}
     for dim, value in raw.items():
-        if dim not in allowed:
+        if dim not in allowed_set:
             raise AbError(
                 "AB_SCORE_DIMENSION_UNKNOWN",
                 f"{side}.{dim} is not a dimension of set {set_version}; "
@@ -243,11 +300,26 @@ def validate_scores(payload: dict, *, set_version: str, side: str,
                 422,
             )
         if value is None:
-            continue
+            # REVIEW-02: skipping ``None`` let a client omit a required
+            # dimension by naming it explicitly.
+            raise AbError(
+                "AB_SCORE_INVALID",
+                f"{side}.{dim} is null; every required dimension needs a 0..4 integer",
+                422,
+            )
         # ``bool`` is a subclass of ``int``: accepting it would record a fake 1.
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
             raise AbError("AB_SCORE_INVALID", f"{side}.{dim} must be 0..4", 422)
         block[dim] = value
+
+    missing = [dim for dim in allowed if dim not in block]
+    if missing:
+        raise AbError(
+            "AB_SCORES_INCOMPLETE",
+            f"{side} is missing required dimensions: {missing} "
+            f"(set {set_version} requires all {len(allowed)})",
+            422,
+        )
     return block
 
 
@@ -883,27 +955,57 @@ def experiment_results(session: Session, project_id: str) -> dict:
     for key, rounds in cohorts.items():
         reviewers = {r["reviewer"] for r in rounds if r["reviewer"]}
         distribution: dict[str, int] = {}
-        scores = {mode: {d: [] for d in DIMENSIONS} for mode in ("model", "offline_rules")}
+        # REVIEW-02: aggregate over the dimension sets actually used instead of a
+        # fixed v1 list. Keying by set keeps v1 and v2 scores apart -- averaging
+        # them into one mean would blend two different scales.
+        scores: dict[str, dict[str, list[int]]] = {"model": {}, "offline_rules": {}}
+        sets_seen: set[str] = set()
         for r in rounds:
             preference = r["mapping"].get(r["preference"], r["preference"])
             distribution[preference] = distribution.get(preference, 0) + 1
+            round_set = str(r.get("dimension_set") or "1.0")
+            sets_seen.add(round_set)
             for side, mode in r["mapping"].items():
-                for dim, value in r["scores"].get(side, {}).items():
-                    scores[mode][dim].append(value)
+                for dim, value in (r["scores"].get(side) or {}).items():
+                    scores[mode].setdefault(round_set, {}).setdefault(dim, []).append(value)
         groups.append({
             "experiment_status": "strict" if key[0] is None else "legacy_unknown",
             **dict(zip(dimensions, key[1:])),
             "rounds": rounds, "round_count": len(rounds),
+            "dimension_sets": sorted(sets_seen),
             "identified_reviewers": len(reviewers),
             "anonymous_rounds": sum(not r["reviewer"] for r in rounds),
             "repeat_identified_rounds": sum(bool(r["reviewer"]) for r in rounds) - len(reviewers),
             "preference_distribution": distribution,
             "tie_ratio": distribution.get("TIE", 0) / len(rounds),
-            "dimension_scores": {
-                mode: {dim: {"count": len(values),
-                             "mean": sum(values) / len(values) if values else None}
-                       for dim, values in mode_dimensions.items()}
-                for mode, mode_dimensions in scores.items()
+            # Same shape as before, keyed by dimension only, but computed per
+            # set and merged only when a single set is present. When two sets
+            # coexist the merged view is withheld rather than mixed.
+            "dimension_scores": (
+                {
+                    mode: {
+                        dim: {
+                            "count": len(values),
+                            "mean": sum(values) / len(values) if values else None,
+                        }
+                        for dim, values in next(iter(scores[mode].values()), {}).items()
+                    }
+                    for mode in scores
+                }
+                if len(sets_seen) <= 1 else {}
+            ),
+            "dimension_scores_by_set": {
+                mode: {
+                    set_version: {
+                        dim: {
+                            "count": len(values),
+                            "mean": sum(values) / len(values) if values else None,
+                        }
+                        for dim, values in by_set.items()
+                    }
+                    for set_version, by_set in scores[mode].items()
+                }
+                for mode in scores
             },
         })
     return {"round_count": sum(group["round_count"] for group in groups), "groups": groups,

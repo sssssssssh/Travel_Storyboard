@@ -79,7 +79,7 @@ def test_a_stale_row_cannot_overwrite_a_completed_submission(db_session):
         assert (handle_b.context_json or {}).get("submission") is None
 
         # A submits and commits.
-        ab.submit_preference(handle_a, {"preference": "A", "a_scores": _scores(4)})
+        ab.submit_preference(handle_a, {"preference": "A", "a_scores": _scores(4), "b_scores": _scores(1)})
         session_a.commit()
         first = dict(handle_a.context_json["submission"])
 
@@ -103,7 +103,7 @@ def test_the_second_submission_does_not_reach_validation_on_a_stale_row():
     """The refusal must happen before any scoring work, not after."""
     row = _row()
     stale = _row(dict(row.context_json))
-    ab.submit_preference(row, {"preference": "A"})
+    ab.submit_preference(row, {"preference": "A", "a_scores": _scores(2), "b_scores": _scores(2)})
     with pytest.raises(ab.AbError):
         # Deliberately invalid scores: if validation ran first this would raise
         # AB_SCORE_INVALID instead, proving the guard is out of order.
@@ -116,15 +116,15 @@ def test_the_second_submission_does_not_reach_validation_on_a_stale_row():
 
 def test_a_first_submission_on_a_fresh_row_still_succeeds():
     row = _row()
-    data = ab.submit_preference(row, {"preference": "A", "a_scores": _scores(3)})
+    data = ab.submit_preference(row, {"preference": "A", "a_scores": _scores(3), "b_scores": _scores(1)})
     assert data["submission"]["preference"] == "A"
 
 
 def test_resubmitting_the_same_row_is_still_refused():
     row = _row()
-    ab.submit_preference(row, {"preference": "A"})
+    ab.submit_preference(row, {"preference": "A", "a_scores": _scores(2), "b_scores": _scores(2)})
     with pytest.raises(ab.AbError) as exc:
-        ab.submit_preference(row, {"preference": "B"})
+        ab.submit_preference(row, {"preference": "B", "a_scores": _scores(2), "b_scores": _scores(2)})
     assert exc.value.code == "AB_ALREADY_SUBMITTED"
 
 
@@ -141,6 +141,6 @@ def test_a_legacy_v1_session_cannot_be_overwritten_either():
     }
     row = _row(context)
     with pytest.raises(ab.AbError) as exc:
-        ab.submit_preference(row, {"preference": "B"})
+        ab.submit_preference(row, {"preference": "B", "a_scores": _scores(2), "b_scores": _scores(2)})
     assert exc.value.code == "AB_ALREADY_SUBMITTED"
     assert row.context_json["submission"]["scores"] == {"A": {"coherence": 2}}

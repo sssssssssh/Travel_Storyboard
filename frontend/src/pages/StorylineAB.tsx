@@ -228,6 +228,7 @@ export default function StorylineAB() {
 
   const canSubmit = useMemo(() => Boolean(preference) && !submit.isPending, [preference, submit.isPending])
 
+
   if (!sessionId) {
     return (
       <div className="p-6">
@@ -271,6 +272,22 @@ export default function StorylineAB() {
   // The scale comes from the server; LEGACY_DIMENSIONS is only a pre-load
   // placeholder so the first paint is not empty.
   const dimensions = ratingDimensions(data)
+
+  // REVIEW-02: the server requires every dimension of the session's set, so the
+  // button must not promise a submission that will be refused. The list of
+  // missing dimensions is shown explicitly -- failing with "missing required
+  // dimensions" and nothing else is what makes reviewers give up.
+  // A plain computation rather than useMemo: this sits after the component's
+  // early returns, so a hook here would violate the Rules of Hooks.
+  const missing: string[] = []
+  for (const dim of dimensions) {
+    if (!dim.required) continue
+    if (typeof a[dim.dimension] !== 'number') missing.push(`A:${dim.label}`)
+    if (typeof b[dim.dimension] !== 'number') missing.push(`B:${dim.label}`)
+  }
+
+  const scoresComplete = missing.length === 0
+  const blockedByScores = Boolean(preference) && !scoresComplete
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -329,10 +346,17 @@ export default function StorylineAB() {
                 ))}
             </div>
             <div className="mt-3">
-              <Button data-testid="submit-ab" disabled={!canSubmit}
+              <Button data-testid="submit-ab"
+                      disabled={!canSubmit || !scoresComplete}
                       onClick={() => submit.mutate()}>
                 提交盲评并揭示来源
               </Button>
+              {blockedByScores && (
+                <div className="mt-2 text-xs text-amber-300" data-testid="ab-missing-dims">
+                  需先完成 {missing.length} 项评分：{missing.slice(0, 6).join('、')}
+                  {missing.length > 6 ? ` 等` : ''}
+                </div>
+              )}
             </div>
             {submit.isError && (() => {
               const err = submit.error as {

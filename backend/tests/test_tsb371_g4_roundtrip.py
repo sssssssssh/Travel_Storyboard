@@ -255,8 +255,13 @@ def test_tsb372_transport_bytes_and_validated_receipt(monkeypatch, client):
     })
     assert pair.status_code == 201, pair.text
     assert "mapping" not in pair.json()
+    # REVIEW-02: a submission must carry every required dimension server-side.
+    # This test is about transport bytes and the validated receipt, so it scores
+    # a valid full sheet rather than changing what it asserts.
+    full = {dim: 2 for dim in ab.GATE02_DIMENSIONS}
     submitted = client.post(f"{base}/evaluation/ab-sessions/{pair.json()['session_id']}/submit",
-                            json={"preference": "UNABLE"})
+                            json={"preference": "UNABLE",
+                                  "a_scores": full, "b_scores": full})
     assert submitted.status_code == 200 and submitted.json()["revealed"]
 
     changed = offline.json()
