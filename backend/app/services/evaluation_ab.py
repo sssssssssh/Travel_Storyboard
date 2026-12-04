@@ -708,22 +708,80 @@ def current_view(pair_row: EvaluationSession, *, wants_reveal: bool = False) -> 
     return blind_view(pair_row)
 
 
+def _authoritative_context(pair_row: EvaluationSession) -> dict[str, Any]:
+    """The stored ``context_json``, refreshing a stale attached row if possible.
+
+    A row loaded before another transaction committed keeps its old value in the
+    identity map, so ``row.context_json`` can be stale even though the database
+    has moved on. ``expire`` makes the next attribute read come from the store;
+    inside the caller's ``BEGIN IMMEDIATE`` transaction that read sees the value
+    the winning writer committed, which is what the immutability guard needs.
+
+    Detached rows (unit tests, request handlers that already closed the session)
+    cannot be refreshed; their value is used as-is, which preserves the previous
+    single-writer behaviour.
+    """
+    try:
+        state = pair_row.__dict__.get("_sa_instance_state")
+        if state is not None and state.session is not None:
+            state.session.expire(pair_row, ["context_json"])
+    except Exception:  # noqa: BLE001, S110 - refresh failure keeps the in-memory copy
+        # The object may be detached or mid-flush; the in-memory copy is then
+        # the best available view, which is exactly the pre-REVIEW-01 behaviour.
+        pass
+    return dict(pair_row.context_json or {})
+
+
+def _row_is_currently_unsubmitted(pair_row: EvaluationSession) -> bool:
+    """True when the stored row has no submission.
+
+    Kept separate from :func:`_authoritative_context` so the intent is explicit
+    at the guard: "is the *database* still unsubmitted?", not "did the object I
+    was handed look unsubmitted?".
+    """
+    try:
+        state = pair_row.__dict__.get("_sa_instance_state")
+        if state is not None and state.session is not None:
+            state.session.expire(pair_row, ["context_json"])
+            stored = pair_row.context_json or {}
+            return not bool(stored.get("submission"))
+    except Exception:  # noqa: BLE001, S110 - unreadable session keeps the in-memory copy
+        # Same rationale as above: an unreadable session must not turn a first
+        # submit into a spurious conflict.
+        pass
+    return not bool((pair_row.context_json or {}).get("submission"))
+
+
 def submit_preference(pair_row: EvaluationSession, payload: dict) -> dict[str, Any]:
     """Record the blind judgement, then reveal the mapping.
 
     TSB-372-R2-GATE-02-C: scores are validated against **this session's**
     dimension set, and the set is written into the submission so a later reader
     never has to infer which scale a number came from.
+
+    REVIEW-01: immutability is checked against the *authoritative* stored state,
+    not the caller's copy. Two overlapping requests -- a double click, a retry on
+    a slow network, two reviewers sharing a session -- each hold a row loaded
+    before either wrote. Reading the caller's copy let the second write succeed
+    and silently discard the first reviewer's judgement. When the row is attached
+    to a live session the stored value is re-read inside the caller's
+    ``BEGIN IMMEDIATE`` transaction, so only one submit can win.
     """
     preference = payload.get("preference")
     if preference not in VALID_PREFERENCE:
         raise AbError("AB_PREFERENCE_INVALID",
                       f"preference must be one of {VALID_PREFERENCE}", 422)
 
-    data = dict(pair_row.context_json or {})
+    data = dict(_authoritative_context(pair_row))
     # Immutability first: a rejected re-submit must not even reach validation,
     # so no path can half-write over a historical record.
     if data.get("submission"):
+        raise AbError("AB_ALREADY_SUBMITTED",
+                      "this session was already submitted; blind results are immutable", 409)
+
+    if not _row_is_currently_unsubmitted(pair_row):
+        # The stored row already carries a submission even though the in-memory
+        # copy did not: another request committed first.
         raise AbError("AB_ALREADY_SUBMITTED",
                       "this session was already submitted; blind results are immutable", 409)
 

@@ -164,23 +164,91 @@ def _claims_table(session, project_id: str, session_id: str) -> list[dict[str, A
     return rows
 
 
+def _ab_block(session, project_id: str) -> dict[str, Any]:
+    """Summarise the project's *submitted* blind A/B rounds.
+
+    REVIEW-01: this used to query the rows and use them only to choose a status
+    string, so a completed blind review produced a report that contained no
+    score, no scale and no provenance. Two things follow from the fix:
+
+    * every round carries the **dimension set it was scored on**, so a nine-
+      dimension result can never be read as a four-dimension one;
+    * rounds scored on different sets are listed side by side and explicitly
+      marked as not comparable, rather than being averaged into one number.
+
+    Only ``SUBMITTED`` rounds are listed: an in-progress session has no
+    judgement yet, and revealing one would break the blind.
+    """
+    from ..models import EvaluationSession
+    from . import evaluation_ab as ab
+
+    ab_rows = session.query(EvaluationSession).filter(
+        EvaluationSession.project_id == project_id,
+        EvaluationSession.kind == "ab",
+        EvaluationSession.status == "SUBMITTED",
+    ).order_by(EvaluationSession.created_at, EvaluationSession.id).all()
+
+    if not ab_rows:
+        return {
+            "status": "AB_BLOCKED_NO_REAL_MODEL_PLAN",
+            "reason": "没有可配对的真实模型方案或尚无已提交的盲评；A/B 未开展。",
+            "rounds": [],
+        }
+
+    rounds: list[dict[str, Any]] = []
+    for row in ab_rows:
+        data = dict(row.context_json or {})
+        submission = data.get("submission") or {}
+        if not submission:
+            continue
+        try:
+            dimensions = list(ab.dimensions_for(data))
+            set_version = str(data.get("dimension_set") or "1.0")
+        except ab.AbError:
+            # An unrecognised scale must not be guessed at; report it as unknown
+            # so the reader knows the record cannot be interpreted.
+            dimensions, set_version = [], "unknown"
+        rounds.append({
+            "session_id": row.id,
+            "dimension_set": set_version,
+            "dimensions": dimensions,
+            "preference": submission.get("preference"),
+            "scores": submission.get("scores") or {},
+            "note": submission.get("note", ""),
+            "at": submission.get("at"),
+            # Provenance: which model, which prompt, which planning input.
+            "model_id": data.get("model_id"),
+            "prompt_version": data.get("prompt_version"),
+            "input_digest": data.get("input_digest"),
+            "mapping": data.get("mapping"),
+        })
+
+    notes: list[str] = []
+    sets = {r["dimension_set"] for r in rounds}
+    if len(sets) > 1:
+        notes.append(
+            "本轮存在多个评分维度集（" + "、".join(sorted(sets)) + "）："
+            "不同刻度的分数不可直接比较，也不得合并为一个数字。"
+        )
+    if any(r["dimension_set"] == "unknown" for r in rounds):
+        notes.append("存在无法识别的评分维度集，相关记录不可解释。")
+    notes.append("评审者标识为自报；单轮不代表人群胜率。")
+
+    return {
+        "status": "AB_ROUNDS_PRESENT",
+        "round_count": len(rounds),
+        "dimension_sets": sorted(sets),
+        "rounds": rounds,
+        "notes": notes,
+    }
+
+
 def build_report(session, project_id: str, session_id: str,
                  evaluation_session) -> dict[str, Any]:
     """Assemble the machine-readable report."""
     summary = ratings.summarise(session, project_id, session_id)
 
-    ab_block = None
-    from ..models import EvaluationSession
-
-    ab_rows = session.query(EvaluationSession).filter(
-        EvaluationSession.project_id == project_id,
-        EvaluationSession.kind == "ab",
-    ).all()
-    if not ab_rows:
-        ab_block = {
-            "status": "AB_BLOCKED_NO_REAL_MODEL_PLAN",
-            "reason": "没有可配对的真实模型方案；A/B 未开展。",
-        }
+    ab_block = _ab_block(session, project_id)
 
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
