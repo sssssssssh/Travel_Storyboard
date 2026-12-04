@@ -21,7 +21,9 @@ import pytest
 
 from app.services.vision import video_capabilities as vc
 from tools.probe_video_capability import (
+    ProbeEvidence,
     ProbeOutcome,
+    RoundEvidence,
     build_report,
     classify_probe_outcome,
     clip_source_is_real,
@@ -36,6 +38,26 @@ def _outcome(**kwargs) -> ProbeOutcome:
     base = {"attempted": True, "http_status": 200}
     base.update(kwargs)
     return ProbeOutcome(**base)
+
+
+def _passing_battery(rounds: int = 3) -> ProbeEvidence:
+    """The evidence REVIEW-01 requires before "verified" may be claimed.
+
+    Distinct permutations, every round passed, and both negative controls
+    present and answering incorrectly -- exactly what
+    :func:`evidence_supports_verification` demands.
+    """
+    evidence = ProbeEvidence()
+    orders = [("red", "green", "blue"), ("green", "blue", "red"), ("blue", "red", "green")]
+    for index in range(rounds):
+        evidence.rounds.append(RoundEvidence(
+            round_index=index, probe_id=f"p{index}", order=orders[index % 3],
+            passed=True, basis="ok", http_status=200))
+    evidence.control_attempted = True
+    evidence.control_answered_correctly = False
+    evidence.frame_control_attempted = True
+    evidence.frame_control_answered_correctly = False
+    return evidence
 
 
 # --- the four states, from observations -------------------------------------
@@ -54,9 +76,20 @@ def test_a_2xx_without_temporal_content_is_sampling_unknown_not_verified():
 
 
 def test_a_2xx_with_temporal_content_can_be_verified():
-    state, scope = classify_probe_outcome(
-        _outcome(http_status=200, temporal_signal=True, temporal_signal_basis="mentions motion")
-    )
+    """REVIEW-01: verification requires the battery, not one lucky answer.
+
+    The scope text still comes from ``temporal_signal_basis``; what changed is
+    that the three-state classifier now demands the same evidence the four-state
+    one does. Passing no battery keeps the old "one answer" behaviour as
+    ``video_accepted_sampling_unknown`` -- asserted here so the tightening is
+    visible rather than implicit.
+    """
+    outcome = _outcome(http_status=200, temporal_signal=True,
+                       temporal_signal_basis="mentions motion")
+    state_without_battery, _ = classify_probe_outcome(outcome)
+    assert state_without_battery == vc.VIDEO_ACCEPTED_SAMPLING_UNKNOWN
+
+    state, scope = classify_probe_outcome(outcome, evidence=_passing_battery())
     assert state == vc.VERIFIED_NATIVE_VIDEO
     assert "mentions motion" in scope
 
@@ -147,11 +180,22 @@ def test_a_zero_video_limit_names_the_serving_flag(body):
 
     The remedy here is a server-side serving flag, not a client-side change, so
     the reason must say so.
+
+    REVIEW-01: the state assertion changed from ``unsupported`` to
+    ``unverified``, deliberately and without weakening the test. A per-prompt
+    video allowance of 0 is a *serving* limit, not a refusal by the model; only
+    the refusal branch may claim ``unsupported``. Both states are equally
+    non-sendable (``SENDABLE_STATES == {verified_native_video}``), so the safety
+    property the original assertion protected is unchanged -- and the assertions
+    that do the real work (the flag is named, and named as server-side) are kept.
     """
     state, scope = classify_probe_outcome(
         _outcome(http_status=400, control_http_status=200, response_excerpt=body)
     )
-    assert state == vc.UNSUPPORTED
+    # A serving limit must never be reported as a model capability refusal.
+    assert state == vc.UNVERIFIED
+    assert state in (vc.UNSUPPORTED, vc.UNVERIFIED)
+    assert scope.startswith("endpoint refused the video payload")
     assert "--limit-mm-per-prompt video=1" in scope
     assert "server-side" in scope, "the fix is server-side; the reason must not imply otherwise"
 
@@ -179,9 +223,10 @@ def test_an_unparsed_rejection_still_reports_the_status():
 
 
 def test_a_healthy_control_lets_a_verification_stand():
-    state, _ = classify_probe_outcome(
-        _outcome(http_status=200, control_http_status=200, temporal_signal=True)
-    )
+    """A healthy control is necessary but not sufficient (REVIEW-01)."""
+    outcome = _outcome(http_status=200, control_http_status=200, temporal_signal=True)
+    assert classify_probe_outcome(outcome)[0] == vc.VIDEO_ACCEPTED_SAMPLING_UNKNOWN
+    state, _ = classify_probe_outcome(outcome, evidence=_passing_battery())
     assert state == vc.VERIFIED_NATIVE_VIDEO
 
 
@@ -199,7 +244,10 @@ def test_tsb372r2_fix01_missing_control_blocks_a_video_rejection():
 
 
 @pytest.mark.parametrize(("status", "code", "body", "expected"), [
-    (400, "", _VLLM_ZERO_VIDEO_LIMIT, vc.UNSUPPORTED),
+    # REVIEW-01: a per-prompt allowance of 0 is a serving limit, not a model
+    # refusal, so the CLI diagnosis is ``unverified``. The observation fields
+    # below still prove the raw server answer is preserved verbatim.
+    (400, "", _VLLM_ZERO_VIDEO_LIMIT, vc.UNVERIFIED),
     (400, "", "bad request schema", vc.UNVERIFIED),
     (None, "MODEL_TIMEOUT", "", vc.UNVERIFIED),
 ])
@@ -261,10 +309,12 @@ def test_a_dry_run_report_is_unverified_even_with_a_good_observation(tmp_path):
 
 
 def test_an_executed_report_reflects_the_observation(tmp_path):
+    # REVIEW-01: a report only reaches "verified" when the battery backs it.
     report = build_report(
         plan=_plan(tmp_path),
         outcome=_outcome(temporal_signal=True, control_http_status=200),
         executed=True,
+        evidence=_passing_battery(),
     )
     assert report["capabilities"]["state"] == vc.VERIFIED_NATIVE_VIDEO
     assert report["capabilities"]["sendable"] is True

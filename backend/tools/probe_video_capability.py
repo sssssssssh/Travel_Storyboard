@@ -665,7 +665,11 @@ def _http_success(status: int | None) -> bool:
     return status is not None and 200 <= status < 300
 
 
-def classify_probe_outcome(outcome: ProbeOutcome) -> tuple[str, str]:
+def classify_probe_outcome(
+    outcome: ProbeOutcome,
+    *,
+    evidence: ProbeEvidence | None = None,
+) -> tuple[str, str]:
     """Map an observation onto ``(state, verification_scope)``.
 
     Returns one of the four honest states. The rule that matters: a successful
@@ -700,6 +704,13 @@ def classify_probe_outcome(outcome: ProbeOutcome) -> tuple[str, str]:
             return vc.UNSUPPORTED, f"{base}: unsupported video media type for this protocol"
         precise = _classify_video_rejection(outcome.response_excerpt) if status == 400 else ""
         if precise:
+            # REVIEW-01: a per-prompt video allowance of 0 is a *serving limit*,
+            # not a capability refusal. Reporting it as ``unsupported`` tells the
+            # operator to replace the model when the remedy is one server flag --
+            # the exact misreading GATE-02-A exists to prevent. It stays
+            # ``unverified`` until the deployment is fixed and re-probed.
+            if "per-prompt video limit" in precise:
+                return vc.UNVERIFIED, f"{base}: {precise}"
             return vc.UNSUPPORTED, f"{base}: {precise}"
         return vc.UNVERIFIED, f"{base}; check the request format and parameters"
     if status in (401, 403):
@@ -735,6 +746,20 @@ def classify_probe_outcome(outcome: ProbeOutcome) -> tuple[str, str]:
             vc.VIDEO_ACCEPTED_SAMPLING_UNKNOWN,
             "a single-frame control answered the same question correctly, so a "
             "thumbnail suffices and temporal reading is unproven",
+        )
+
+    # REVIEW-01: one correct answer is not verification. The task book's B.1 and
+    # B.12 rules apply to *this* path too, not only to the four-state API. Before
+    # this guard the three-state classifier returned ``verified_native_video``
+    # for a single 2xx whose answer happened to match; the CLI then zeroed the
+    # signal, so the claim only leaked to any *other* caller of the classifier.
+    # Verification now requires the full battery, via the same predicate the
+    # four-state path uses, so the two can never disagree.
+    if evidence is None or not evidence_supports_verification(evidence):
+        return (
+            vc.VIDEO_ACCEPTED_SAMPLING_UNKNOWN,
+            ("a single correct answer does not establish temporal understanding; "
+             "a randomised multi-round battery with both negative controls is required"),
         )
 
     return (
@@ -1194,7 +1219,10 @@ def build_report(
     four-state status: a capability state derived from one observation alone
     cannot distinguish "verified" from "accepted".
     """
-    state, scope = classify_probe_outcome(outcome)
+    # REVIEW-01: pass the battery so the three-state verdict is earned the same
+    # way the four-state one is. Without this the two paths disagree (one call
+    # would verify here and not there).
+    state, scope = classify_probe_outcome(outcome, evidence=evidence)
     probe_status = classify_battery(evidence, outcome=outcome) if executed else UNVERIFIED
     caps = (
         vc.record_verification(
