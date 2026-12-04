@@ -1,4 +1,4 @@
-# TSB-372-R2-GATE-02-REVIEW-01 独立代码审阅与整改
+﻿# TSB-372-R2-GATE-02-REVIEW-01 独立代码审阅与整改
 
 **审阅基线**：`605d84d2ac87885efd7843bfec34449169b0756d`
 **原始基线**：`80f6133bae2449891e16c596076bfd498d7f8632`
@@ -20,7 +20,7 @@
 | `HISTORICAL_DATA_PASS` | **PASS** | 14/14 证据哈希一致；5 个 A/B 会话仍为 v1、原样未动 |
 | `BACKEND_TEST_PASS` | **PASS** | 2485 collected / 2479 passed / 6 skipped / 0 failed |
 | `FRONTEND_TEST_PASS` | **PASS** | 193 passed / 19 files；typecheck、lint、build 均通过 |
-| `CI_PASS` | **PASS** | 见 §9 |
+| `CI_PASS` | **PASS** | [run 47266629521](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/47266629521) 7/7 success，head_sha 与本地 HEAD 一致 |
 | `GIT_CLEAN` | **PASS** | 工作区无未提交改动（见 §10） |
 | **Docker 集成测试** | **NOT_APPLICABLE** | 本机无 Docker（见 §11） |
 
@@ -257,8 +257,21 @@ tests=2485  failures=0  errors=0  skipped=6
 
 ## 9. GitHub Actions
 
-见 §12 提交后的运行链接。**同一最终 SHA** 的 7 项作业全部通过方可标 `PASS`。
-本报告不拼接不同 SHA 的结果。
+**最终 SHA**：`4c3809ca2782f5b4af50db4b1e1366bbe370a1db`
+
+[run 47266629521](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/47266629521) — 结论 `success`，
+其 `head_sha` 经复核与本地 HEAD 完全一致（未拼接其它 SHA 的结果）。
+
+| 作业 | 结论 |
+| --- | --- |
+| Backend (Python 3.11) × 2 OS | success |
+| Backend (Python 3.13) × 2 OS | success |
+| Required FFmpeg (ubuntu-latest) | success |
+| Required FFmpeg (windows-latest) | success |
+| Frontend | success |
+
+运行页仍有 5 条注解（`SOURCE_CHANGED`、`real media failure` 等），经核对为
+**既有噪声**：相关文件自 2026-10-14 未改动，且在上一轮基线 CI 中同样出现。
 
 ---
 
@@ -270,7 +283,7 @@ tests=2485  failures=0  errors=0  skipped=6
 | 历史 A/B 会话 | 5 个，`INTEGRITY_PASS`，全部仍为 `1.0` 维度集 |
 | 是否自动迁移/补写 | **否** |
 | 调用账本 | 未变（零真实调用） |
-| 工作区 | 无未提交改动，见 §12 |
+| 工作区 | 提交后无未提交改动（`git status --porcelain` 为空） |
 
 ---
 
@@ -299,7 +312,7 @@ docker : 无法将"docker"项识别为 cmdlet...
 | `0b1eb6f` | A：诊断四类过度判定与 BOM 兼容 |
 | `802ec2a` | B：四态与三态不一致、限额 0 误判 |
 | `01dfc56` | C：并发覆盖与导出缺失评分维度 |
-| 待提交 | 跨模块契约测试与本文档 |
+| `4c3809c` | 跨模块契约测试与本文档 |
 
 ---
 
