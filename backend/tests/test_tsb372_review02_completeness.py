@@ -243,3 +243,121 @@ def test_a_v1_session_missing_one_of_four_is_now_rejected_too():
     with pytest.raises(ab.AbError) as exc:
         ab.validate_scores({"a_scores": scores}, set_version="1.0", side="A", data={})
     assert exc.value.code == "AB_SCORES_INCOMPLETE"
+
+
+# ---------------------------------------------------------------------------
+# TSB-372-R2-REVIEW-02-FIX-01 — weighted_total() must enforce the SAME
+# completeness rule as validate_scores()
+# ---------------------------------------------------------------------------
+#
+# Before this fix the function filtered required dimensions to "weight > 0", and
+# then skipped every zero-weight dimension inside the summation loop. A
+# zero-weight dimension therefore never had to exist and never had its value
+# checked, so `film_structure` could be absent, null, a bool, a float or 9 and a
+# valid total was still produced.
+#
+# Every case below calls ``weighted_total()`` DIRECTLY. Validating only through
+# ``validate_scores()`` would not have caught this: the API path rejects the bad
+# payload before the scoring function is ever reached.
+
+
+def test_a01_all_nine_dimensions_complete_produces_a_total():
+    """A01: the happy path still works after the rule is unified."""
+    result = ab.weighted_total(_full(2), set_version="2.0")
+    assert result["weighted_score"] == pytest.approx(2.0)
+    assert result["scale"] == "0..4"
+
+
+def test_a02_missing_zero_weight_dimension_refuses_the_total():
+    """A02: ``film_structure`` is required even though its weight is 0."""
+    scores = _full(4)
+    del scores["film_structure"]
+    with pytest.raises(ab.AbError) as exc:
+        ab.weighted_total(scores, set_version="2.0")
+    assert exc.value.code == "AB_SCORES_INCOMPLETE"
+    assert "film_structure" in exc.value.message
+
+
+def test_a03_null_zero_weight_dimension_refuses_the_total():
+    """A03: ``None`` must not be skipped into a valid total."""
+    scores = _full(4) | {"film_structure": None}
+    with pytest.raises(ab.AbError) as exc:
+        ab.weighted_total(scores, set_version="2.0")
+    assert exc.value.code in ("AB_SCORE_INVALID", "AB_SCORES_INCOMPLETE")
+
+
+def test_a04_missing_weighted_dimension_refuses_the_total():
+    """A04: the positive-weight rule that already worked must keep working."""
+    scores = _full(4)
+    del scores["content_recognition"]
+    with pytest.raises(ab.AbError) as exc:
+        ab.weighted_total(scores, set_version="2.0")
+    assert exc.value.code == "AB_SCORES_INCOMPLETE"
+
+
+def test_a05_boolean_zero_weight_score_refuses_the_total():
+    """A05: ``True`` is an ``int`` in Python; it must not become a rating of 1."""
+    with pytest.raises(ab.AbError) as exc:
+        ab.weighted_total(_full(4) | {"film_structure": True}, set_version="2.0")
+    assert exc.value.code == "AB_SCORE_INVALID"
+
+
+def test_a06_float_zero_weight_score_refuses_the_total():
+    """A06: ``2.5`` is not a 0..4 integer rating."""
+    with pytest.raises(ab.AbError) as exc:
+        ab.weighted_total(_full(4) | {"film_structure": 2.5}, set_version="2.0")
+    assert exc.value.code == "AB_SCORE_INVALID"
+
+
+@pytest.mark.parametrize("bad", [5, -1, 99])
+def test_a07_out_of_range_zero_weight_score_refuses_the_total(bad):
+    """A07: the 0..4 scale applies to every dimension, weighted or not."""
+    with pytest.raises(ab.AbError) as exc:
+        ab.weighted_total(_full(4) | {"film_structure": bad}, set_version="2.0")
+    assert exc.value.code == "AB_SCORE_INVALID"
+
+
+def test_a08_unknown_dimension_refuses_the_total():
+    """A08: a v1 dimension name has no place in a v2 computation."""
+    with pytest.raises(ab.AbError) as exc:
+        ab.weighted_total(_full(4) | {"pacing": 2}, set_version="2.0")
+    assert exc.value.code == "AB_SCORE_DIMENSION_UNKNOWN"
+
+
+def test_a09_zero_weight_value_does_not_change_the_total():
+    """A09: 0 and 4 both give the same total -- it is reported, not weighted."""
+    low = ab.weighted_total(_full(2) | {"film_structure": 0}, set_version="2.0")
+    high = ab.weighted_total(_full(2) | {"film_structure": 4}, set_version="2.0")
+    assert low["weighted_score"] == pytest.approx(high["weighted_score"])
+    assert low["weighted_score"] == pytest.approx(2.0)
+
+
+def test_a10_zero_weight_score_is_returned_separately():
+    """A10: the score is preserved for the reader even though it is unweighted."""
+    result = ab.weighted_total(_full(2) | {"film_structure": 3}, set_version="2.0")
+    assert result["unweighted_scores"] == {"film_structure": 3}
+    assert "film_structure" in result["excluded_dimensions"]
+    assert "film_structure" not in result["contributing_dimensions"]
+
+
+def test_a11_the_total_uses_the_same_required_set_as_validation():
+    """The two paths must share one source of "what is required".
+
+    Compares the set the scorer insists on with the set the validator insists
+    on; a divergence here is exactly the class of bug this fix removes.
+    """
+    required = set(ab.required_dimensions("2.0"))
+    # Removing any single required dimension must be refused by the scorer.
+    for dim in required:
+        scores = _full(2)
+        del scores[dim]
+        with pytest.raises(ab.AbError):
+            ab.weighted_total(scores, set_version="2.0")
+
+
+def test_a12_v1_still_has_no_invented_weights():
+    """v1 predates weighting; the fix must not manufacture weights for it."""
+    with pytest.raises(ab.AbError) as exc:
+        ab.weighted_total({dim: 2 for dim in ab.LEGACY_DIMENSIONS},
+                          set_version="1.0")
+    assert exc.value.code == "AB_NO_WEIGHTS"

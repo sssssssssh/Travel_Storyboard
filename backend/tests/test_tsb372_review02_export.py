@@ -314,3 +314,155 @@ def test_export_performs_no_model_call(db_session, monkeypatch):
     report_mod.to_markdown(report)
     report_mod.to_csv(report)
     report_mod.to_json(report)
+
+
+# ---------------------------------------------------------------------------
+# TSB-372-R2-REVIEW-02-FIX-01 — exports must not invent a total either
+# ---------------------------------------------------------------------------
+#
+# ``weighted_total`` now refuses a record missing its zero-weight dimension. The
+# export paths call it and must degrade to "no total" rather than crash, and the
+# three formats must agree with each other about that.
+
+
+def _round_with(db, *, scores: dict, set_version: str = "2.0",
+                preference: str = "A") -> str:
+    """Persist a submitted round whose stored scores are exactly ``scores``.
+
+    Used to build *historical* rows that violate today's completeness rule --
+    which is how an old record would look if it was written before the rule
+    existed. The export must handle them rather than assume they are valid.
+    """
+    from app.models import EvaluationSession
+
+    context = {
+        "schema": ab.AB_SCHEMA_VERSION,
+        "mapping": {"A": "model", "B": "offline_rules"},
+        "model_id": "m-fix01",
+        "prompt_version": "v1",
+        "input_digest": "digest-fix01",
+        "submission": {
+            "preference": preference,
+            "scores": scores,
+            "note": "",
+            "at": "2026-12-05T00:00:00+00:00",
+        },
+    }
+    if set_version == "2.0":
+        context["dimension_set"] = "2.0"
+    row = EvaluationSession(
+        id=ab._uid(), project_id=PROJECT_ID, kind="ab", status="SUBMITTED",
+        sample_seed="", sampling_rule_version=ab.AB_SCHEMA_VERSION,
+        reviewer="tester", context_json=context,
+    )
+    db.add(row)
+    db.commit()
+    return row.id
+
+
+def test_a_complete_v2_round_still_exports_a_total(db_session):
+    """Normal nine-dimension data keeps producing a total in every format."""
+    full = {dim: 2 for dim in ab.GATE02_DIMENSIONS}
+    full["film_structure"] = 4
+    _round_with(db_session, scores={"A": full, "B": dict(full)})
+    report = _report(db_session)
+
+    round_ = report["ab"]["rounds"][0]
+    assert round_["weighted"]["A"]["weighted_score"] == pytest.approx(2.0)
+    assert round_["weighted"]["A"]["unweighted_scores"] == {"film_structure": 4}
+
+    md = report_mod.to_markdown(report)
+    assert "综合评分（A 侧）：**2.0**" in md
+    assert "film_structure=4" in md
+
+    rows = [r for r in _csv_rows(report_mod.to_csv(report))
+            if r.get("record_type") == "ab_score"]
+    assert any(r["dimension"] == "film_structure" and r["A_score"] == "4"
+               for r in rows)
+
+
+def test_a_round_missing_film_structure_gets_no_total(db_session):
+    """The historical shape this fix is about: eight of nine dimensions."""
+    scores = {dim: 4 for dim in ab.GATE02_DIMENSIONS if dim != "film_structure"}
+    _round_with(db_session, scores={"A": dict(scores), "B": dict(scores)})
+    report = _report(db_session)
+
+    round_ = report["ab"]["rounds"][0]
+    # No fabricated number on either side.
+    assert round_["weighted"]["A"] is None
+    assert round_["weighted"]["B"] is None
+
+    md = report_mod.to_markdown(report)
+    assert "综合评分（A 侧）：N/A" in md
+    assert "综合评分（B 侧）：N/A" in md
+
+
+def test_one_incomplete_side_does_not_suppress_the_other(db_session):
+    """A/B are scored independently; one gap must not hide the other's total."""
+    full = {dim: 2 for dim in ab.GATE02_DIMENSIONS}
+    partial = {dim: 3 for dim in ab.GATE02_DIMENSIONS if dim != "film_structure"}
+    _round_with(db_session, scores={"A": full, "B": partial})
+    report = _report(db_session)
+
+    round_ = report["ab"]["rounds"][0]
+    assert round_["weighted"]["A"]["weighted_score"] == pytest.approx(2.0)
+    assert round_["weighted"]["B"] is None
+
+    md = report_mod.to_markdown(report)
+    assert "综合评分（A 侧）：**2.0**" in md
+    assert "综合评分（B 侧）：N/A" in md
+
+
+def test_the_three_formats_agree_on_whether_a_total_exists(db_session):
+    """JSON, Markdown and CSV must not disagree about validity."""
+    scores = {dim: 4 for dim in ab.GATE02_DIMENSIONS if dim != "film_structure"}
+    _round_with(db_session, scores={"A": dict(scores), "B": dict(scores)})
+    report = _report(db_session)
+
+    json_total = report["ab"]["rounds"][0]["weighted"]["A"]
+    md = report_mod.to_markdown(report)
+    csv_rows = [r for r in _csv_rows(report_mod.to_csv(report))
+                if r.get("record_type") == "ab_score"]
+
+    assert json_total is None
+    assert "N/A" in md
+    # CSV deliberately still lists every dimension of the set, including the
+    # unscored one, so a reader can see that film_structure exists and was not
+    # filled in. The absence of a total is consistent with that: the row is
+    # present and marked N/A rather than dropped.
+    assert len(csv_rows) == 9
+    film = next(r for r in csv_rows if r["dimension"] == "film_structure")
+    assert film["A_score"] == "N/A"
+    assert film["B_score"] == "N/A"
+
+
+def test_an_invalid_zero_weight_value_in_history_does_not_break_export(db_session):
+    """An old row with film_structure=9 must render without a total, not crash."""
+    full = {dim: 2 for dim in ab.GATE02_DIMENSIONS}
+    broken = dict(full) | {"film_structure": 9}
+    _round_with(db_session, scores={"A": broken, "B": dict(full)})
+    report = _report(db_session)
+    round_ = report["ab"]["rounds"][0]
+    assert round_["weighted"]["A"] is None
+    assert round_["weighted"]["B"]["weighted_score"] == pytest.approx(2.0)
+    # Rendering must still succeed and still show the stored value.
+    md = report_mod.to_markdown(report)
+    assert "N/A" in md
+    report_mod.to_csv(report)
+
+
+def test_v1_rounds_still_have_no_total_in_any_format(db_session):
+    """v1 predates weights; no format may invent one for it."""
+    legacy = {dim: 2 for dim in ab.LEGACY_DIMENSIONS}
+    _round_with(db_session, scores={"A": legacy, "B": dict(legacy)},
+                set_version="1.0")
+    report = _report(db_session)
+    round_ = report["ab"]["rounds"][0]
+    assert round_["dimension_set"] == "1.0"
+    assert round_["weighted"]["A"] is None
+
+    md = report_mod.to_markdown(report)
+    assert "N/A" in md
+    rows = [r for r in _csv_rows(report_mod.to_csv(report))
+            if r.get("record_type") == "ab_score"]
+    assert {r["dimension_set"] for r in rows} == {"1.0"}

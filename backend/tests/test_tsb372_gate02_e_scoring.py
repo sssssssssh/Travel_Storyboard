@@ -114,19 +114,26 @@ def test_film_structure_is_named_as_excluded_from_the_total():
     assert "film_structure" not in result["contributing_dimensions"]
 
 
-def test_an_absent_film_structure_does_not_block_the_total_but_is_visible():
-    """The total can still be produced, and the gap is reported, not hidden.
+def test_an_absent_film_structure_blocks_the_total_and_is_visible():
+    """REVIEW-02-FIX-01 reversed the rule this test used to assert.
 
-    This is deliberately *permissive* for the number and *strict* for the
-    record: the exclusion list always names the dimension, so a reviewer who
-    skipped it is visible in the output rather than absorbed into the arithmetic.
+    It previously held that a missing zero-weight dimension "does not block the
+    total, but is visible". That produced a valid-looking score from an
+    incomplete sheet -- the exact defect FIX-01 removes: the scorer and the
+    validator disagreed about what "required" means, so an eight-of-nine record
+    still yielded a number.
+
+    The strictness now applies to the number too: a missing required dimension
+    raises, and the caller (the report exporter) renders ``N/A`` instead of a
+    fabricated score. The original intent -- that the gap must never be silently
+    absorbed -- is preserved and strengthened.
     """
     scores = _full()
     del scores["film_structure"]
-    result = ab.weighted_total(scores, set_version="2.0")
-    assert result["weighted_score"] == pytest.approx(2.0)
-    assert result["unweighted_scores"] == {}
-    assert "film_structure" in result["excluded_dimensions"]
+    with pytest.raises(ab.AbError) as exc:
+        ab.weighted_total(scores, set_version="2.0")
+    assert exc.value.code == "AB_SCORES_INCOMPLETE"
+    assert "film_structure" in exc.value.message
 
 
 # --- weights are honest ----------------------------------------------------

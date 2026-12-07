@@ -154,9 +154,18 @@ def weighted_total(scores: dict[str, int], *, set_version: str) -> dict[str, Any
     overstate it -- both silently change the meaning of the total, so both are
     refused instead.
 
-    ``film_structure`` is exempt from the *completeness* requirement only in the
-    sense that it does not need a score to produce the weighted number -- but any
-    score it does have is returned separately, never folded into the total.
+    REVIEW-02-FIX-01: **weight never decides whether a dimension is required.**
+    This function used to filter its required set to ``weight > 0`` and then skip
+    zero-weight dimensions inside the summation loop, so ``film_structure`` was
+    never required and never validated: it could be absent, ``None``, ``True``,
+    ``2.5`` or ``9`` and a valid total still came back. That made this function
+    disagree with :func:`validate_scores`, which requires all nine.
+
+    The required set now comes from :func:`required_dimensions`, the same source
+    the validator uses, and every required score is type-checked here too --
+    calling this function directly must not be less safe than going through the
+    API. Zero-weight dimensions are still excluded from the arithmetic and
+    returned separately under ``unweighted_scores``.
     """
     weights = dimension_weights(set_version)
     if not weights:
@@ -167,15 +176,44 @@ def weighted_total(scores: dict[str, int], *, set_version: str) -> dict[str, Any
             422,
         )
 
-    required = [dim for dim, w in weights.items()
-                if w > 0 and dim not in REQUIRED_UNWEIGHTED_DIMENSIONS]
+    if not isinstance(scores, dict):
+        raise AbError("AB_SCORE_INVALID", "scores must be an object", 422)
+
+    required = required_dimensions(set_version)
+    required_set = set(required)
+
+    # Unknown names would silently sit in `scores` and be ignored; refuse them
+    # so a caller cannot smuggle a v1 name into a v2 computation.
+    unknown = sorted(dim for dim in scores if dim not in required_set)
+    if unknown:
+        raise AbError(
+            "AB_SCORE_DIMENSION_UNKNOWN",
+            f"dimensions {unknown} are not part of set {set_version}",
+            422,
+        )
+
+    # Completeness first: a missing dimension is a different failure from a
+    # malformed one, and the caller needs to tell them apart.
     missing = [dim for dim in required if dim not in scores]
     if missing:
         raise AbError(
             "AB_SCORES_INCOMPLETE",
-            f"cannot compute a weighted total: missing {missing}",
+            f"cannot compute a weighted total: missing {missing} "
+            f"(set {set_version} requires all {len(required)})",
             422,
         )
+
+    # Type/value check every required score, including the zero-weight ones.
+    for dim in required:
+        value = scores[dim]
+        if value is None:
+            raise AbError(
+                "AB_SCORE_INVALID",
+                f"{dim} is null; every required dimension needs a 0..4 integer",
+                422,
+            )
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
+            raise AbError("AB_SCORE_INVALID", f"{dim} must be 0..4", 422)
 
     total = 0.0
     for dim, weight in weights.items():
@@ -193,6 +231,7 @@ def weighted_total(scores: dict[str, int], *, set_version: str) -> dict[str, Any
             dim for dim, w in weights.items() if w > 0),
         "excluded_dimensions": sorted(
             dim for dim, w in weights.items() if w <= 0),
+        # Zero-weight scores are preserved for the reader, never folded in.
         "unweighted_scores": {
             dim: scores[dim] for dim in REQUIRED_UNWEIGHTED_DIMENSIONS
             if dim in scores
