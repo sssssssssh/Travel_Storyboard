@@ -1,7 +1,7 @@
 ﻿# TSB-372-R2-REVIEW-02-FIX-01 定向整改交付报告
 
 **起点基线**：`925b413b5775b36847475f0b0b5e0b1265c8006c`
-**最终 SHA**：`f5ff6f94ff32fde62d98eb8ddcc56ff9452e7f4c`
+**最终 SHA**：`f1c5a56ed16abcd04c6d8ad82fabe9793751f5fe`
 **目标**：让 `validate_scores()`、`weighted_total()` 与报告导出三条路径遵守同一套九维必评规则
 
 ---
@@ -18,7 +18,7 @@
 | `HISTORICAL_DATA_PASS` | **PASS** |
 | `BACKEND_TEST_PASS` | **PASS**（2571 / 0 失败 / 6 跳过） |
 | `FRONTEND_TEST_PASS` | **PASS**（194 项） |
-| `CI_PASS` | **PASS**（[run 47735977903](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/47735977903) 7/7） |
+| `CI_PASS` | **PASS**（[run 47737928037](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/47737928037) 7/7） |
 | `GIT_CLEAN` | **PASS** |
 | Docker 集成测试 | **NOT_APPLICABLE**（本机无 Docker，未安装） |
 
@@ -230,8 +230,9 @@ tests=2571  failures=0  errors=0  skipped=6
 | 项 | 值 |
 | --- | --- |
 | 起点基线 | `925b413b5775b36847475f0b0b5e0b1265c8006c` |
-| 最终 SHA | `f5ff6f94ff32fde62d98eb8ddcc56ff9452e7f4c` |
-| CI 运行 | [run 47735977903](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/47735977903) |
+| 最终 SHA | `f1c5a56ed16abcd04c6d8ad82fabe9793751f5fe` |
+| 首个通过 SHA | `f5ff6f94ff32fde62d98eb8ddcc56ff9452e7f4c`（run 47735977903 亦 7/7，为文档提交前的代码 SHA） |
+| CI 运行 | [run 47737928037](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/47737928037) |
 | CI 结论 | `success`，7/7 |
 | head_sha | 与本地 HEAD 一致 |
 
