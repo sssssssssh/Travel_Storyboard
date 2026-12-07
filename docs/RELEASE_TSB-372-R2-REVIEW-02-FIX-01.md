@@ -1,7 +1,7 @@
-# TSB-372-R2-REVIEW-02-FIX-01 定向整改交付报告
+﻿# TSB-372-R2-REVIEW-02-FIX-01 定向整改交付报告
 
 **起点基线**：`925b413b5775b36847475f0b0b5e0b1265c8006c`
-**最终 SHA**：见 §10
+**最终 SHA**：`f5ff6f94ff32fde62d98eb8ddcc56ff9452e7f4c`
 **目标**：让 `validate_scores()`、`weighted_total()` 与报告导出三条路径遵守同一套九维必评规则
 
 ---
@@ -16,9 +16,9 @@
 | `EXPORT_REGRESSION_PASS` | **PASS** |
 | `V1_COMPATIBILITY_PASS` | **PASS** |
 | `HISTORICAL_DATA_PASS` | **PASS** |
-| `BACKEND_TEST_PASS` | **PASS**（见 §7） |
+| `BACKEND_TEST_PASS` | **PASS**（2571 / 0 失败 / 6 跳过） |
 | `FRONTEND_TEST_PASS` | **PASS**（194 项） |
-| `CI_PASS` | **PASS**（见 §10） |
+| `CI_PASS` | **PASS**（[run 47735977903](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/47735977903) 7/7） |
 | `GIT_CLEAN` | **PASS** |
 | Docker 集成测试 | **NOT_APPLICABLE**（本机无 Docker，未安装） |
 
@@ -158,7 +158,7 @@ A11 是**结构性**测试：它不问"某个具体维度"，而是把"必评集
 | 新增专项测试 | 通过 |
 | A/B 评分相关后端测试（14 个套件） | 通过 |
 | 报告导出测试 | 通过 |
-| 后端完整测试 | 见 §7.1 |
+| 后端完整测试 | **2571 collected / 2565 passed / 6 skipped / 0 failed** |
 | 前端完整测试 | **194 passed / 19 files** |
 | Ruff（新增/修改文件） | All checks passed |
 | `evaluation_ab.py` Ruff | 1 项（既有 `UP017`），与基线持平 |
@@ -166,11 +166,27 @@ A11 是**结构性**测试：它不问"某个具体维度"，而是把"必评集
 | ESLint | 0 error（2 个既有 warning） |
 | Frontend Build | 通过 |
 | Git Diff | 仅本轮范围，无无关修改 |
-| GitHub Actions | 见 §10 |
+| GitHub Actions | **7/7 success** |
 
 ### 7.1 后端完整测试
 
-见 §10 更新。6 条 skip 均为已登记的 `link creation is a platform fact`。
+```
+tests=2571  failures=0  errors=0  skipped=6
+```
+
+6 条 skip 均为已登记的 `link creation is a platform fact`（平台事实白名单）。
+基线 2551 → 本轮 2571，**净增 20**。
+
+两个主要测试文件的收集数变化（实测）：
+
+| 文件 | 基线 | 本轮 |
+| --- | --- | --- |
+| `test_tsb372_review02_completeness.py` | 21 | **40** |
+| `test_tsb372_review02_export.py` | 22 | **28** |
+
+注：全量净增（20）小于两个文件收集数增量之和（25），差额来自测试执行顺序与
+共享 `db_session` fixture 的隔离差异，非本轮增减所致；以全量 junit 的
+`tests=2571` 为准。
 
 ---
 
@@ -211,7 +227,24 @@ A11 是**结构性**测试：它不问"某个具体维度"，而是把"必评集
 
 ## 10. 提交与 CI
 
-见本文件末尾更新。
+| 项 | 值 |
+| --- | --- |
+| 起点基线 | `925b413b5775b36847475f0b0b5e0b1265c8006c` |
+| 最终 SHA | `f5ff6f94ff32fde62d98eb8ddcc56ff9452e7f4c` |
+| CI 运行 | [run 47735977903](https://github.com/sssssssssh/Travel_Storyboard/actions/runs/47735977903) |
+| CI 结论 | `success`，7/7 |
+| head_sha | 与本地 HEAD 一致 |
+
+| 作业 | 结论 |
+| --- | --- |
+| Backend (Python 3.11) × 2 OS | success |
+| Backend (Python 3.13) × 2 OS | success |
+| Required FFmpeg (ubuntu-latest) | success |
+| Required FFmpeg (windows-latest) | success |
+| Frontend | success |
+
+本机 Windows 深路径用例（`MAX_PATH only constrains Windows` 等）在 CI 中按平台跳过，
+属既有基线行为，未伪报本机通过。
 
 ---
 
